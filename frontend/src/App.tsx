@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from './components/Header';
 import { MetricsGrid } from './components/MetricsGrid';
-import { LiveClassroomView, DATASET_SAMPLES, DatasetSample, MediaSourceMode } from './components/LiveClassroomView';
+import { LiveClassroomView, MediaSourceMode } from './components/LiveClassroomView';
 import { TeacherRecommendations } from './components/TeacherRecommendations';
 import { SpatialHeatmap } from './components/SpatialHeatmap';
 import { AnalyticsCharts } from './components/AnalyticsCharts';
@@ -9,6 +9,7 @@ import { DebugPanel } from './components/DebugPanel';
 import { StudentDetailModal } from './components/StudentDetailModal';
 import { SingleStudentView } from './components/SingleStudentView';
 import { GeminiInsightsPanel, GeminiReportData } from './components/GeminiInsightsPanel';
+import { ReportsExportPanel } from './components/ReportsExportPanel';
 import { ToastContainer, ToastMessage } from './components/common/ToastContainer';
 import { BrowserAiDiagnostics, BrowserAiPipeline, drawOverlayBoxes } from './ai/detector';
 import { ClassroomSessionRecorder } from './ai/sessionRecorder';
@@ -17,9 +18,15 @@ import {
   ClassroomMetrics,
   ClassroomSessionSummary,
   StudentAnalytics,
+  StudentFaceSnapshot,
   TimelinePoint,
 } from './types/analytics';
-import { downloadClassroomPdfReport } from './utils/pdfReportGenerator';
+import {
+  downloadAllStudentsReport,
+  downloadIndividualStudentReport,
+  downloadOverallReport,
+  PdfDownloadResult,
+} from './utils/pdfReportGenerator';
 import {
   LayoutGrid,
   User,
@@ -59,7 +66,6 @@ export function App() {
   const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
   const [browserCamActive, setBrowserCamActive] = useState<boolean>(false);
   const [mediaSourceMode, setMediaSourceMode] = useState<MediaSourceMode>('camera');
-  const [activeDatasetSampleId, setActiveDatasetSampleId] = useState<string>('phone-distraction');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isVideoUploaded, setIsVideoUploaded] = useState<boolean>(false);
   const [isMediaActive, setIsMediaActive] = useState<boolean>(false);
@@ -72,7 +78,13 @@ export function App() {
   const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
   const [timelineHistory, setTimelineHistory] = useState<TimelinePoint[]>([]);
   const [geminiReport, setGeminiReport] = useState<GeminiReportData | null>(null);
-  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
+  const [downloadingType, setDownloadingType] = useState<
+    'overall' | 'individual' | 'all_students' | 'combined' | null
+  >(null);
+  const [lastExportStatus, setLastExportStatus] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [modelDiag, setModelDiag] = useState<BrowserAiDiagnostics>({
     status: 'idle',
@@ -114,19 +126,65 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const handleDownloadPdf = useCallback(() => {
-    if (downloadingPdf) return;
-    setDownloadingPdf(true);
-    try {
-      const sourceLabel =
-        mediaSourceMode === 'upload'
-          ? `Uploaded Media (${uploadedFileName || 'Custom File'})`
-          : browserCamActive
-          ? `Browser Camera (${cameraFacingMode === 'user' ? 'Front' : 'Back'})`
-          : 'Camera Off / Idle';
+  const runPdfExport = useCallback(
+    (
+      type: 'overall' | 'individual' | 'all_students',
+      executor: (
+        sourceLabel: string,
+        currentSummary: ClassroomSessionSummary
+      ) => PdfDownloadResult
+    ) => {
+      if (downloadingType !== null) return;
+      setDownloadingType(type);
+      try {
+        const sourceLabel =
+          mediaSourceMode === 'upload'
+            ? `Uploaded Media (${uploadedFileName || 'Custom File'})`
+            : browserCamActive
+            ? `Browser Camera (${cameraFacingMode === 'user' ? 'Front' : 'Back'})`
+            : 'Camera Off / Idle';
 
-      const currentSummary = sessionRecorderRef.current.getSessionSummary(metrics);
-      const result = downloadClassroomPdfReport({
+        const currentSummary = sessionRecorderRef.current.getSessionSummary(metrics);
+        const result = executor(sourceLabel, currentSummary);
+
+        if (result.success) {
+          const msg = `Saved ${result.filename} (${result.pageCount} page${
+            result.pageCount === 1 ? '' : 's'
+          }).`;
+          setLastExportStatus({ success: true, message: msg });
+          addToast({
+            type: 'success',
+            title: 'PDF Report Downloaded',
+            message: msg,
+          });
+        } else {
+          const errMsg = result.error || 'Could not export the PDF report.';
+          setLastExportStatus({ success: false, message: errMsg });
+          addToast({
+            type: 'error',
+            title: 'PDF Generation Failed',
+            message: errMsg,
+          });
+        }
+      } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : 'Unexpected error while generating PDF report.';
+        setLastExportStatus({ success: false, message: errMsg });
+        addToast({
+          type: 'error',
+          title: 'PDF Generation Failed',
+          message: errMsg,
+        });
+      } finally {
+        setDownloadingType(null);
+      }
+    },
+    [downloadingType, mediaSourceMode, uploadedFileName, browserCamActive, cameraFacingMode, metrics, addToast]
+  );
+
+  const handleDownloadOverallPdf = useCallback(() => {
+    runPdfExport('overall', (sourceLabel, currentSummary) =>
+      downloadOverallReport({
         metrics,
         timelineHistory,
         geminiReport,
@@ -134,41 +192,48 @@ export function App() {
         sessionId: sessionIdRef.current,
         sessionStartedAt: sessionStartRef.current,
         mediaSourceLabel: sourceLabel,
-      });
+      })
+    );
+  }, [runPdfExport, metrics, timelineHistory, geminiReport]);
 
-      if (result.success) {
-        addToast({
-          type: 'success',
-          title: 'PDF Report Downloaded',
-          message: `Saved ${result.filename} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}).`,
-        });
-      } else {
-        addToast({
-          type: 'error',
-          title: 'PDF Generation Failed',
-          message: result.error || 'Could not export the PDF report.',
-        });
-      }
-    } catch (err) {
-      addToast({
-        type: 'error',
-        title: 'PDF Generation Failed',
-        message: err instanceof Error ? err.message : 'Unexpected error while generating PDF report.',
-      });
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }, [
-    downloadingPdf,
-    mediaSourceMode,
-    uploadedFileName,
-    browserCamActive,
-    cameraFacingMode,
-    metrics,
-    timelineHistory,
-    geminiReport,
-    addToast,
-  ]);
+  const handleDownloadIndividualPdf = useCallback(
+    (studentId: string) => {
+      runPdfExport('individual', (sourceLabel, currentSummary) =>
+        downloadIndividualStudentReport(
+          {
+            metrics,
+            timelineHistory,
+            geminiReport,
+            sessionSummary: currentSummary,
+            sessionId: sessionIdRef.current,
+            sessionStartedAt: sessionStartRef.current,
+            mediaSourceLabel: sourceLabel,
+          },
+          studentId
+        )
+      );
+    },
+    [runPdfExport, metrics, timelineHistory, geminiReport]
+  );
+
+  const handleDownloadAllStudentsPdf = useCallback(() => {
+    runPdfExport('all_students', (sourceLabel, currentSummary) =>
+      downloadAllStudentsReport({
+        metrics,
+        timelineHistory,
+        geminiReport,
+        sessionSummary: currentSummary,
+        sessionId: sessionIdRef.current,
+        sessionStartedAt: sessionStartRef.current,
+        mediaSourceLabel: sourceLabel,
+      })
+    );
+  }, [runPdfExport, metrics, timelineHistory, geminiReport]);
+
+  const handleFocusStudent = useCallback((studentId: string) => {
+    setFocusedStudentId(studentId);
+    setViewMode('focused');
+  }, []);
 
   const handleToggleFaceSnapshots = useCallback(() => {
     setFaceSnapshotsPermitted((prev) => {
@@ -196,6 +261,8 @@ export function App() {
     sessionRecorderRef.current.setFaceSnapshotsPermitted(faceSnapshotsPermitted);
     setTimelineHistory([]);
     setGeminiReport(null);
+    setFocusedStudentId(null);
+    setLastExportStatus(null);
     setMetrics(initialMetrics);
     setSessionSummary(sessionRecorderRef.current.getSessionSummary(initialMetrics));
     addToast({
@@ -419,44 +486,6 @@ export function App() {
     };
   }, [cameraRetryTick, cameraConsentGranted, cameraFacingMode, mediaSourceMode, stopBrowserCamera]);
 
-  // Dataset Sample & Custom Upload Actions
-  const handleSelectDatasetSample = useCallback(
-    (sample: DatasetSample) => {
-      stopBrowserCamera();
-      setMediaSourceMode('dataset');
-      setActiveDatasetSampleId(sample.id);
-      setUploadedFileName(null);
-      setIsVideoUploaded(false);
-
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.src = sample.url;
-      img.onload = () => {
-        currentImageRef.current = img;
-        const canvas = imageCanvasRef.current;
-        if (canvas) {
-          canvas.width = img.naturalWidth || 640;
-          canvas.height = img.naturalHeight || 480;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0);
-        }
-        setIsMediaActive(true);
-
-        // Immediate single inference pass
-        if (pipelineRef.current.diagnostics.status === 'ready' && canvas) {
-          const res = pipelineRef.current.processVideoFrame(canvas, performance.now(), true);
-          if (res) {
-            if (overlayCanvasRef.current) {
-              drawOverlayBoxes(overlayCanvasRef.current, canvas.width, canvas.height, res.students || []);
-            }
-            applyAnalyticsUpdate(res, canvas, canvas.width, canvas.height);
-          }
-        }
-      };
-    },
-    [stopBrowserCamera, applyAnalyticsUpdate]
-  );
-
   const handleFileUpload = useCallback(
     (file: File) => {
       stopBrowserCamera();
@@ -505,25 +534,19 @@ export function App() {
     [stopBrowserCamera, applyAnalyticsUpdate]
   );
 
-  const handleSelectMediaSourceMode = useCallback(
-    (mode: MediaSourceMode) => {
-      if (mode === 'camera') {
-        currentImageRef.current = null;
-        setIsVideoUploaded(false);
-        setIsMediaActive(false);
-        setMediaSourceMode('camera');
-        setCameraConsentGranted(true);
-        setCameraRetryTick((t) => t + 1);
-      } else if (mode === 'dataset') {
-        const initial = DATASET_SAMPLES.find((s) => s.id === activeDatasetSampleId) || DATASET_SAMPLES[0];
-        handleSelectDatasetSample(initial);
-      } else {
-        setIsMediaActive(false);
-        setMediaSourceMode('upload');
-      }
-    },
-    [activeDatasetSampleId, handleSelectDatasetSample]
-  );
+  const handleSelectMediaSourceMode = useCallback((mode: MediaSourceMode) => {
+    if (mode === 'camera') {
+      currentImageRef.current = null;
+      setIsVideoUploaded(false);
+      setIsMediaActive(false);
+      setMediaSourceMode('camera');
+      setCameraConsentGranted(true);
+      setCameraRetryTick((t) => t + 1);
+    } else {
+      setIsMediaActive(false);
+      setMediaSourceMode('upload');
+    }
+  }, []);
 
   // Browser-side real-time AI inference loop (throttled ~10 FPS for CPU/memory efficiency)
   useEffect(() => {
@@ -538,7 +561,7 @@ export function App() {
       if (now - lastRun < 100) return; // ~10 FPS AI inference
       lastRun = now;
 
-      const isImageSource = mediaSourceMode === 'dataset' || (mediaSourceMode === 'upload' && !isVideoUploaded);
+      const isImageSource = mediaSourceMode === 'upload' && !isVideoUploaded;
       const canvas = overlayCanvasRef.current;
       let source: HTMLVideoElement | HTMLCanvasElement | null = null;
       let srcW = 0;
@@ -602,10 +625,40 @@ export function App() {
     return () => clearInterval(timer);
   }, [checkBackendHealth]);
 
-  const studentsList: StudentAnalytics[] = metrics.students || [];
-  const focusedStudent = studentsList.find((s) => s.student_id === focusedStudentId) || studentsList[0];
-  const perf = metrics.performance || { fps: 0.0, latency_ms: 0.0 };
+  // Deduplicate active student list strictly by student_id
+  const studentsList: StudentAnalytics[] = [];
+  const seenActiveIds = new Set<string>();
+  for (const s of metrics.students || []) {
+    if (!seenActiveIds.has(s.student_id)) {
+      seenActiveIds.add(s.student_id);
+      studentsList.push(s);
+    }
+  }
 
+  // Strictly match focused student without silent substitution to another student
+  const focusedStudent = focusedStudentId
+    ? studentsList.find((s) => s.student_id === focusedStudentId) ?? null
+    : null;
+  const focusedSessionRecord = focusedStudentId
+    ? sessionSummary.students.find((r) => r.studentId === focusedStudentId) ?? null
+    : null;
+  const isFocusedTemporarilyUnavailable = Boolean(focusedStudentId && !focusedStudent);
+
+  // Build strict ID -> FaceSnapshot lookup map
+  const studentSnapshotsMap: Record<string, StudentFaceSnapshot | null> = {};
+  for (const rec of sessionSummary.students) {
+    studentSnapshotsMap[rec.studentId] = rec.faceSnapshot;
+  }
+
+  // Combined ordered list of all session student IDs for Focused View switcher
+  const focusedTabIds: string[] = Array.from(
+    new Set([
+      ...sessionSummary.students.map((r) => r.studentId),
+      ...studentsList.map((s) => s.student_id),
+    ])
+  ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const perf = metrics.performance || { fps: 0.0, latency_ms: 0.0 };
   const capturedSnapshotsCount = sessionSummary.students.filter((s) => Boolean(s.faceSnapshot)).length;
 
   return (
@@ -632,9 +685,12 @@ export function App() {
               Classroom View
             </button>
             <button
+              type="button"
               onClick={() => {
-                if (studentsList.length > 0 && !focusedStudentId) {
-                  setFocusedStudentId(studentsList[0].student_id);
+                if (!focusedStudentId) {
+                  const firstId =
+                    studentsList[0]?.student_id ?? sessionSummary.students[0]?.studentId ?? null;
+                  if (firstId) setFocusedStudentId(firstId);
                 }
                 setViewMode('focused');
               }}
@@ -720,13 +776,15 @@ export function App() {
 
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
+              onClick={handleDownloadOverallPdf}
+              disabled={downloadingType !== null}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-zinc-100 hover:bg-white text-zinc-950 border border-zinc-300 shadow-sm cursor-pointer transition-all disabled:opacity-50"
-              title="Download classroom engagement, student face snapshots, timelines, and AI report as PDF"
+              title="Download Overall Classroom Report as PDF"
             >
               <FileDown className="w-3.5 h-3.5 text-emerald-700" />
-              <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
+              <span>
+                {downloadingType === 'overall' ? 'Generating PDF...' : 'Download PDF Report'}
+              </span>
             </button>
           </div>
 
@@ -814,7 +872,10 @@ export function App() {
               <div className="lg:col-span-2">
                 <LiveClassroomView
                   students={studentsList}
-                  onSelectStudent={(id) => setSelectedStudentId(id)}
+                  studentSnapshots={studentSnapshotsMap}
+                  faceSnapshotsPermitted={faceSnapshotsPermitted}
+                  onSelectStudent={handleFocusStudent}
+                  onInspectStudentDetails={(id) => setSelectedStudentId(id)}
                   videoRef={videoRef}
                   overlayCanvasRef={overlayCanvasRef}
                   imageCanvasRef={imageCanvasRef}
@@ -826,8 +887,6 @@ export function App() {
                   onToggleFacingMode={() => setCameraFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
                   mediaSourceMode={mediaSourceMode}
                   onSelectMediaSourceMode={handleSelectMediaSourceMode}
-                  activeDatasetSampleId={activeDatasetSampleId}
-                  onSelectDatasetSample={handleSelectDatasetSample}
                   onFileUpload={handleFileUpload}
                   uploadedFileName={uploadedFileName}
                 />
@@ -838,43 +897,80 @@ export function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <SpatialHeatmap students={studentsList} onSelectStudent={(id) => setSelectedStudentId(id)} />
+              <SpatialHeatmap
+                students={studentsList}
+                studentSnapshots={studentSnapshotsMap}
+                faceSnapshotsPermitted={faceSnapshotsPermitted}
+                onSelectStudent={handleFocusStudent}
+              />
               <AnalyticsCharts metrics={metrics} timelineHistory={timelineHistory} />
             </div>
+
+            <ReportsExportPanel
+              sessionSummary={sessionSummary}
+              geminiReport={geminiReport}
+              downloadingType={downloadingType}
+              lastExportStatus={lastExportStatus}
+              onDownloadOverall={handleDownloadOverallPdf}
+              onDownloadIndividual={handleDownloadIndividualPdf}
+              onDownloadAllStudents={handleDownloadAllStudentsPdf}
+            />
 
             <GeminiInsightsPanel
               metrics={metrics}
               sessionSummary={sessionSummary}
               backendOnline={backendOnline}
               onReportUpdate={setGeminiReport}
-              onDownloadPdf={handleDownloadPdf}
-              downloadingPdf={downloadingPdf}
+              onDownloadPdf={handleDownloadOverallPdf}
+              downloadingPdf={downloadingType !== null}
             />
           </>
         ) : (
           <div className="space-y-4">
-            {studentsList.length > 0 ? (
+            {focusedTabIds.length > 0 && (
               <div className="flex items-center gap-2 overflow-x-auto pb-2">
-                <span className="text-xs text-zinc-400 font-semibold uppercase tracking-wider mr-1">
+                <span className="text-xs text-zinc-400 font-semibold uppercase tracking-wider mr-1 shrink-0">
                   Select Student:
                 </span>
-                {studentsList.map((s) => (
-                  <button
-                    key={s.student_id}
-                    onClick={() => setFocusedStudentId(s.student_id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer border ${
-                      (focusedStudent?.student_id || '') === s.student_id
-                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700'
-                        : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                    }`}
-                  >
-                    {s.student_id}
-                  </button>
-                ))}
+                {focusedTabIds.map((id) => {
+                  const isActiveNow = seenActiveIds.has(id);
+                  const isSelected = focusedStudentId === id;
+                  return (
+                    <button
+                      type="button"
+                      key={id}
+                      onClick={() => setFocusedStudentId(id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer border flex items-center gap-1.5 shrink-0 ${
+                        isSelected
+                          ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isActiveNow ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      ></span>
+                      <span>{id}</span>
+                      {!isActiveNow && (
+                        <span className="text-[9px] text-amber-300 opacity-80">(Unavailable)</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-            ) : null}
+            )}
 
-            <SingleStudentView student={focusedStudent} />
+            <SingleStudentView
+              focusedStudentId={focusedStudentId}
+              student={focusedStudent}
+              sessionRecord={focusedSessionRecord}
+              faceSnapshotsPermitted={faceSnapshotsPermitted}
+              isTemporarilyUnavailable={isFocusedTemporarilyUnavailable}
+              onBackToClassroom={() => setViewMode('classroom')}
+              onDownloadIndividualPdf={handleDownloadIndividualPdf}
+              downloadingPdf={downloadingType === 'individual'}
+            />
           </div>
         )}
 

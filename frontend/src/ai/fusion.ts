@@ -107,6 +107,7 @@ export class BrowserEngagementFusion {
     if (!activeFace || feat.faceQuality < 0.35) {
       return {
         student_id: track.studentId,
+        track_id: track.trackInstanceId,
         bbox: track.faceBox
           ? [Math.round(track.faceBox.x1), Math.round(track.faceBox.y1), Math.round(track.faceBox.x2), Math.round(track.faceBox.y2)]
           : [],
@@ -529,6 +530,7 @@ export class BrowserEngagementFusion {
 
     return {
       student_id: track.studentId,
+      track_id: track.trackInstanceId,
       bbox: track.faceBox
         ? [Math.round(track.faceBox.x1), Math.round(track.faceBox.y1), Math.round(track.faceBox.x2), Math.round(track.faceBox.y2)]
         : [],

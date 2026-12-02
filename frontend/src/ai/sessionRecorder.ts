@@ -310,9 +310,27 @@ export class ClassroomSessionRecorder {
       const timeLabel = formatClockTime(nowMs);
       let rec = this.students.get(s.student_id);
 
+      if (
+        rec &&
+        s.track_id != null &&
+        rec.trackInstanceId != null &&
+        rec.trackInstanceId !== s.track_id
+      ) {
+        // Track ID was recycled onto a new lifecycle instance; archive previous instance safely so
+        // photos & timelines never bleed between different people.
+        const archiveKey = `${s.student_id} (Track #${rec.trackInstanceId})`;
+        if (!this.students.has(archiveKey)) {
+          this.students.set(archiveKey, { ...rec, studentId: archiveKey });
+        }
+        this.students.delete(s.student_id);
+        this.lastSignatures.delete(s.student_id);
+        rec = undefined;
+      }
+
       if (!rec) {
         rec = {
           studentId: s.student_id,
+          trackInstanceId: s.track_id,
           firstSeenMs: nowMs,
           lastSeenMs: nowMs,
           firstSeenLabel: timeLabel,
@@ -325,6 +343,8 @@ export class ClassroomSessionRecorder {
           timeline: [],
         };
         this.students.set(s.student_id, rec);
+      } else if (s.track_id != null && rec.trackInstanceId == null) {
+        rec.trackInstanceId = s.track_id;
       }
 
       const prevSeenMs = rec.lastSeenMs;

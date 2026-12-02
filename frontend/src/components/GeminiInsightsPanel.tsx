@@ -30,9 +30,11 @@ export interface GeminiStudentInsight {
 }
 
 export interface GeminiRecommendationDetail {
-  recommendation: string;
-  rationale?: string;
+  observation?: string;
   supporting_evidence?: string;
+  rationale?: string;
+  recommendation: string;
+  limitation?: string;
 }
 
 export interface GeminiReportData {
@@ -477,18 +479,28 @@ export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({
                   ? report.recommendations.map((rec, i) => (
                       <li
                         key={i}
-                        className="text-[11px] text-zinc-200 bg-zinc-900/50 p-2.5 rounded border border-zinc-800/80 space-y-0.5"
+                        className="text-[11px] text-zinc-200 bg-zinc-900/50 p-2.5 rounded border border-zinc-800/80 space-y-1"
                       >
                         <div className="font-semibold flex items-start gap-1.5">
                           <span className="text-emerald-400 font-bold shrink-0">•</span>
-                          <span>{rec.recommendation}</span>
+                          <span>Action: {rec.recommendation}</span>
                         </div>
+                        {rec.observation && (
+                          <div className="text-[10px] text-zinc-300 pl-3">
+                            Observed: {rec.observation}
+                          </div>
+                        )}
                         {rec.rationale && (
                           <div className="text-[10px] text-zinc-400 pl-3">Why: {rec.rationale}</div>
                         )}
                         {rec.supporting_evidence && (
-                          <div className="text-[10px] font-mono text-zinc-500 pl-3">
-                            Evidence: {rec.supporting_evidence}
+                          <div className="text-[10px] font-mono text-zinc-400 pl-3">
+                            Evidence / Time: {rec.supporting_evidence}
+                          </div>
+                        )}
+                        {rec.limitation && (
+                          <div className="text-[10px] italic text-zinc-500 pl-3">
+                            Uncertainty: {rec.limitation}
                           </div>
                         )}
                       </li>

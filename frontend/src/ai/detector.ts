@@ -56,7 +56,8 @@ export class BrowserAiPipeline {
   private faceLandmarker: FaceLandmarker | null = null;
   private poseLandmarker: PoseLandmarker | null = null;
 
-  private tracker = new BrowserByteTracker(15, 0.25, 2);
+  // In live classroom sessions, preserve unique monotonic student IDs (do not recycle expired IDs onto new people)
+  private tracker = new BrowserByteTracker(25, 0.25, 2, false);
   private fusion = new BrowserEngagementFusion();
 
   private frameCounter = 0;

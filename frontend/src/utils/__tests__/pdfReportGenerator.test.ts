@@ -1,6 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
 import { jsPDF } from 'jspdf';
-import { buildPdfReportDocument, downloadClassroomPdfReport } from '../pdfReportGenerator';
+import {
+  buildPdfReportDocument,
+  downloadClassroomPdfReport,
+  buildOverallClassroomPdfDocument,
+  downloadOverallReport,
+  buildIndividualStudentPdfDocument,
+  downloadIndividualStudentReport,
+  buildAllStudentsPdfDocument,
+  downloadAllStudentsReport,
+} from '../pdfReportGenerator';
 import { ClassroomSessionRecorder } from '../../ai/sessionRecorder';
 import { ClassroomMetrics, StudentAnalytics, TimelinePoint } from '../../types/analytics';
 import { GeminiReportData } from '../../components/GeminiInsightsPanel';
@@ -171,7 +180,8 @@ describe('EduSense Advanced PDF Report Generator', () => {
     expect(text).toContain('Student Profile: Student 01');
     expect(text).toContain('Student Profile: Student 02');
     expect(text).toContain('Face Crop @ 10:00:00');
-    expect(text).toContain('Not Available');
+    expect(text).toContain('Image Not');
+    expect(text).toContain('Available');
     expect(text).toContain('Student 02 exhibited persistent drowsiness cues');
     expect(text).toContain('Page 1 of');
   });
@@ -329,5 +339,121 @@ describe('EduSense Advanced PDF Report Generator', () => {
     });
     expect(failRes.success).toBe(false);
     expect(failRes.error).toContain('Disk write blocked');
+  });
+
+  it('6. Builds Overall Classroom PDF without individual student per-row timelines', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-overall', startMs);
+    const s1 = makeStudent({ student_id: 'Student 01', final_state: 'ATTENTIVE' });
+    const s2 = makeStudent({ student_id: 'Student 02', final_state: 'CONFUSED', emotion: 'Confused' });
+    recorder.recordMetrics(makeMetrics([s1, s2]), startMs);
+    const summary = recorder.getSessionSummary(makeMetrics([s1, s2]));
+
+    const input = {
+      metrics: makeMetrics([s1, s2]),
+      timelineHistory: [{ time: '10:00:00', attention: 71.5, engagement: 69.8, confusion: 24.3 }],
+      geminiReport: null,
+      sessionSummary: summary,
+      sessionId: 'sess-overall',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 5000),
+    };
+
+    const doc = buildOverallClassroomPdfDocument(input);
+    const text = extractPdfText(doc);
+    expect(text).toContain('EduSense Overall Classroom Observation Report');
+    expect(text).toContain('Student-Wise Session Summary Table');
+    expect(text).toContain('Student 01');
+    expect(text).toContain('Student 02');
+    expect(text).not.toContain('Student Profile: Student 01');
+
+    const saveMock = vi.fn();
+    const res = downloadOverallReport({ ...input, saveHandler: saveMock });
+    expect(res.success).toBe(true);
+    expect(res.filename).toMatch(/^EduSense_Overall_Report_.*\.pdf$/);
+    expect(saveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('7. Builds Individual Student PDF strictly isolated to the chosen tracking ID', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-indiv', startMs);
+    const s1 = makeStudent({ student_id: 'Student 01', gaze_direction: 'Looking at Board', final_state: 'ATTENTIVE' });
+    const s2 = makeStudent({ student_id: 'Student 02', gaze_direction: 'Looking Down / Away', phone_detected: true, final_state: 'PHONE DISTRACTED' });
+    recorder.recordMetrics(makeMetrics([s1, s2]), startMs);
+    const summary = recorder.getSessionSummary(makeMetrics([s1, s2]));
+    summary.students[0].faceSnapshot = {
+      dataUrl: TINY_JPEG_DATA_URL,
+      quality: 0.9,
+      confidencePct: 92,
+      capturedAtMs: startMs,
+      capturedAtLabel: '10:00:00',
+      width: 64,
+      height: 64,
+    };
+
+    const input = {
+      metrics: makeMetrics([s1, s2]),
+      timelineHistory: [],
+      geminiReport: null,
+      sessionSummary: summary,
+      sessionId: 'sess-indiv',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 5000),
+    };
+
+    const doc = buildIndividualStudentPdfDocument(input, 'Student 01');
+    const text = extractPdfText(doc);
+    expect(text).toContain('Individual Report (Student 01)');
+    expect(text).toContain('Student Profile: Student 01');
+    expect(text).not.toContain('Student Profile: Student 02');
+    expect(text).not.toContain('PHONE DISTRACTED');
+
+    const saveMock = vi.fn();
+    const res = downloadIndividualStudentReport({ ...input, saveHandler: saveMock }, 'Student 01');
+    expect(res.success).toBe(true);
+    expect(res.filename).toMatch(/^EduSense_Student_01_Report_.*\.pdf$/);
+  });
+
+  it('8. Builds All Students Bundle PDF separating each student without mixing images or timestamps', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-all', startMs);
+    const s1 = makeStudent({ student_id: 'Student 01', gaze_direction: 'Looking at Board', final_state: 'ATTENTIVE' });
+    const s2 = makeStudent({ student_id: 'Student 02', gaze_direction: 'Looking Right', final_state: 'DROWSY', is_drowsy: true });
+    recorder.recordMetrics(makeMetrics([s1]), startMs);
+    recorder.recordMetrics(makeMetrics([s2]), startMs + 9000);
+    const summary = recorder.getSessionSummary(makeMetrics([s2]));
+    summary.students[0].faceSnapshot = {
+      dataUrl: TINY_JPEG_DATA_URL,
+      quality: 0.9,
+      confidencePct: 90,
+      capturedAtMs: startMs,
+      capturedAtLabel: '10:00:00',
+      width: 64,
+      height: 64,
+    };
+
+    const input = {
+      metrics: makeMetrics([s2]),
+      timelineHistory: [],
+      geminiReport: null,
+      sessionSummary: summary,
+      sessionId: 'sess-all',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 12000),
+    };
+
+    const doc = buildAllStudentsPdfDocument(input);
+    const text = extractPdfText(doc);
+    expect(text).toContain('EduSense Individual Student Reports Bundle');
+    expect(text).toContain('Student Profile: Student 01');
+    expect(text).toContain('Student Profile: Student 02');
+    expect(text).toContain('Face Crop @ 10:00:00');
+    expect(text).toContain('Image Not');
+    expect(text).toContain('Available');
+
+    const saveMock = vi.fn();
+    const res = downloadAllStudentsReport({ ...input, saveHandler: saveMock });
+    expect(res.success).toBe(true);
+    expect(res.filename).toMatch(/^EduSense_All_Students_Report_.*\.pdf$/);
   });
 });

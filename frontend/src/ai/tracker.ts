@@ -10,6 +10,7 @@ export interface DetectionCandidate {
 
 export interface TrackedPerson {
   trackId: number;
+  trackInstanceId?: number;
   studentId: string;
   personBox: BBox;
   faceBox: BBox | null;
@@ -29,29 +30,43 @@ export interface TrackedPerson {
 /**
  * Lightweight browser-side ByteTrack-style multi-object tracker.
  * - Two-stage matching: high-confidence (>= 0.55) then low-confidence (>= 0.35)
- * - Monotonic student track IDs (never random per frame)
+ * - Stable student track IDs with unique monotonic trackInstanceId per track lifecycle
  * - Zero stale face boxes when occluded or missing
  * - Automatic expiration after maxMissingFrames
  */
 export class BrowserByteTracker {
   private nextTrackId = 1;
+  private nextInstanceId = 1;
   private tracks: Map<number, TrackedPerson> = new Map();
   private readonly maxMissingFrames: number;
   private readonly iouThreshold: number;
   public readonly minHitsToConfirm: number;
+  private readonly recycleExpiredIds: boolean;
 
-  constructor(maxMissingFrames = 12, iouThreshold = 0.28, minHitsToConfirm = 1) {
+  constructor(
+    maxMissingFrames = 12,
+    iouThreshold = 0.28,
+    minHitsToConfirm = 1,
+    recycleExpiredIds = true
+  ) {
     this.maxMissingFrames = maxMissingFrames;
     this.iouThreshold = iouThreshold;
     this.minHitsToConfirm = minHitsToConfirm;
+    this.recycleExpiredIds = recycleExpiredIds;
   }
 
   public reset(): void {
     this.tracks.clear();
     this.nextTrackId = 1;
+    this.nextInstanceId = 1;
   }
 
-  private getLowestAvailableId(): number {
+  private allocateTrackId(): number {
+    if (!this.recycleExpiredIds) {
+      const id = this.nextTrackId;
+      this.nextTrackId += 1;
+      return id;
+    }
     const existingIds = new Set(this.tracks.keys());
     let candidate = 1;
     while (existingIds.has(candidate)) {
@@ -142,10 +157,12 @@ export class BrowserByteTracker {
         batch.forEach((item, idx) => {
           if (usedCands.has(idx)) return;
           const { cand, origIdx } = item;
-          const id = this.getLowestAvailableId();
+          const id = this.allocateTrackId();
+          const instanceId = this.nextInstanceId++;
           const hits = 1;
           this.tracks.set(id, {
             trackId: id,
+            trackInstanceId: instanceId,
             studentId: `Student ${String(id).padStart(2, '0')}`,
             personBox: cand.personBox,
             faceBox: cand.faceBox,

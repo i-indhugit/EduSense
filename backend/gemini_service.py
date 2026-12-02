@@ -142,9 +142,11 @@ class StudentInsightItem(BaseModel):
 
 
 class RecommendationItem(BaseModel):
-    recommendation: str
-    rationale: str = ""
+    observation: str = ""
     supporting_evidence: str = ""
+    rationale: str = ""
+    recommendation: str
+    limitation: str = ""
 
 
 class GeminiStructuredPayload(BaseModel):
@@ -388,9 +390,11 @@ def generate_fallback_report(data: AggregateClassroomInput, reason: str) -> Gemi
         recs.append(r_txt)
         rec_items.append(
             RecommendationItem(
-                recommendation=r_txt,
-                rationale="Sustained eye-closure / drowsiness cues observed in live telemetry.",
+                observation=f"{data.drowsy_count} student(s) exhibited eye-closure / drowsiness cues.",
                 supporting_evidence=f"drowsy_count={data.drowsy_count}",
+                rationale="Sustained eyelid closure or drooping may indicate fatigue during sustained lecturing.",
+                recommendation=r_txt,
+                limitation="Eye-closure cues estimate physical alertness, not sleep disorders or cognitive comprehension.",
             )
         )
     if data.phone_distracted > 0:
@@ -398,9 +402,11 @@ def generate_fallback_report(data: AggregateClassroomInput, reason: str) -> Gemi
         recs.append(r_txt)
         rec_items.append(
             RecommendationItem(
-                recommendation=r_txt,
-                rationale="Mobile device or upward screen glow cues detected in student region.",
+                observation=f"{data.phone_distracted} student(s) showed mobile phone or upward screen glow cues.",
                 supporting_evidence=f"phone_distracted={data.phone_distracted}",
+                rationale="Secondary screen use reduces board-facing gaze and visual focus on instructional content.",
+                recommendation=r_txt,
+                limitation="Camera detection cannot determine whether device use was academic note lookup or off-task.",
             )
         )
     if data.avg_confusion_index >= 45:
@@ -408,9 +414,11 @@ def generate_fallback_report(data: AggregateClassroomInput, reason: str) -> Gemi
         recs.append(r_txt)
         rec_items.append(
             RecommendationItem(
-                recommendation=r_txt,
-                rationale="Elevated confusion index observed across valid facial expressions.",
+                observation=f"Average confusion index reached {round(data.avg_confusion_index, 1)}.",
                 supporting_evidence=f"avg_confusion_index={round(data.avg_confusion_index, 1)}",
+                rationale="Elevated brow furrow and head-tilt variance often co-occur when students process dense material.",
+                recommendation=r_txt,
+                limitation="Facial expression estimates cannot verify whether a student truly misunderstands the concept.",
             )
         )
     if data.hand_raised > 0:
@@ -418,9 +426,11 @@ def generate_fallback_report(data: AggregateClassroomInput, reason: str) -> Gemi
         recs.append(r_txt)
         rec_items.append(
             RecommendationItem(
-                recommendation=r_txt,
-                rationale="Raised hand posture detected.",
+                observation=f"{data.hand_raised} student(s) displayed raised hand posture.",
                 supporting_evidence=f"hand_raised={data.hand_raised}",
+                rationale="Promptly calling on volunteers sustains interactive engagement.",
+                recommendation=r_txt,
+                limitation="Posture landmarks detect arm elevation only and not verbal question readiness.",
             )
         )
     if not recs:
@@ -432,9 +442,11 @@ def generate_fallback_report(data: AggregateClassroomInput, reason: str) -> Gemi
         recs.append(r_txt)
         rec_items.append(
             RecommendationItem(
-                recommendation=r_txt,
-                rationale="Derived strictly from current front-gaze and attention telemetry.",
+                observation=f"Mean attention behavior score is {round(data.avg_attention_score, 1)}% across {data.valid_observations} valid observation(s).",
                 supporting_evidence=f"avg_attention={round(data.avg_attention_score, 1)}%",
+                rationale="Derived strictly from current front-gaze and head-orientation telemetry.",
+                recommendation=r_txt,
+                limitation="Looking forward does not prove conceptual mastery; looking down may reflect note-taking.",
             )
         )
 
@@ -627,7 +639,13 @@ def generate_gemini_report(payload: AggregateClassroomInput) -> GeminiReportResp
         '    {"student_id": "Student 01", "summary": "...", "observed_pattern": "...", "cautious_suggestion": "..."}\n'
         '  ],\n'
         '  "recommendations": [\n'
-        '    {"recommendation": "...", "rationale": "why based on data", "supporting_evidence": "exact metric/timestamp"}\n'
+        '    {\n'
+        '      "observation": "what was visually observed in telemetry",\n'
+        '      "supporting_evidence": "exact HH:MM:SS timestamp or time range + metric",\n'
+        '      "rationale": "why this observation matters",\n'
+        '      "recommendation": "practical suggested teaching action",\n'
+        '      "limitation": "uncertainty or limitation of visual cue"\n'
+        '    }\n'
         '  ],\n'
         '  "limitations": "explicit note that visual cues != cognitive comprehension plus missing-data notes",\n'
         '  "confidence_and_data_quality": "assessment of valid vs insufficient evidence and confidence scores",\n'
@@ -673,25 +691,32 @@ def generate_gemini_report(payload: AggregateClassroomInput) -> GeminiReportResp
 
         clean_recs: List[RecommendationItem] = []
         for rec in structured.recommendations:
-            rec_lower = f"{rec.recommendation} {rec.rationale}".lower()
+            rec_lower = f"{rec.observation} {rec.recommendation} {rec.rationale}".lower()
             if not has_drowsy_evidence and any(w in rec_lower for w in ["drowsy", "sleepy", "sleeping", "micro-sleep", "wake up"]):
                 continue
             if not has_phone_evidence and any(w in rec_lower for w in ["phone", "cellphone", "mobile device"]):
                 continue
             clean_recs.append(
                 RecommendationItem(
-                    recommendation=sanitize_anti_hallucination(rec.recommendation, valid_student_ids),
-                    rationale=sanitize_anti_hallucination(rec.rationale, valid_student_ids),
+                    observation=sanitize_anti_hallucination(rec.observation, valid_student_ids),
                     supporting_evidence=sanitize_anti_hallucination(rec.supporting_evidence, valid_student_ids),
+                    rationale=sanitize_anti_hallucination(rec.rationale, valid_student_ids),
+                    recommendation=sanitize_anti_hallucination(rec.recommendation, valid_student_ids),
+                    limitation=sanitize_anti_hallucination(
+                        rec.limitation or "Observable visual cues do not directly prove cognitive comprehension.",
+                        valid_student_ids,
+                    ),
                 )
             )
 
         if not clean_recs:
             clean_recs.append(
                 RecommendationItem(
-                    recommendation="Continue monitoring observable classroom engagement trends.",
-                    rationale="No specific distraction or drowsiness alerts were validated in the supplied telemetry.",
+                    observation=f"{payload.valid_observations} valid observation(s) with {payload.avg_attention_score}% avg attention cue.",
                     supporting_evidence=f"valid_observations={payload.valid_observations}, avg_attention={payload.avg_attention_score}%",
+                    rationale="No specific distraction or drowsiness alerts were validated in the supplied telemetry.",
+                    recommendation="Continue monitoring observable classroom engagement trends.",
+                    limitation="Visual cues estimate behavior only and do not verify cognitive comprehension.",
                 )
             )
 

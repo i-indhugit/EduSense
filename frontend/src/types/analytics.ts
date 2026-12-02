@@ -172,6 +172,7 @@ export interface StudentTimelineEntry {
 
 export interface StudentSessionRecord {
   studentId: string;
+  trackInstanceId?: number;
   firstSeenMs: number;
   lastSeenMs: number;
   firstSeenLabel: string;

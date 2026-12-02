@@ -30,6 +30,7 @@ export interface PdfDownloadResult {
   success: boolean;
   filename: string;
   pageCount: number;
+  reportType: 'overall' | 'individual' | 'all_students' | 'combined';
   error?: string;
 }
 
@@ -57,11 +58,15 @@ function formatDateTime(date: Date): string {
   }
 }
 
-function buildFilename(date: Date): string {
+function formatDateStamp(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `EduSense_Classroom_Report_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}_${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.pdf`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(
+    date.getHours()
+  )}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+function buildFilename(prefix: string, date: Date): string {
+  return `${prefix}_${formatDateStamp(date)}.pdf`;
 }
 
 function hasValidFaceObservation(s: StudentAnalytics): boolean {
@@ -133,6 +138,7 @@ function synthesizeSummaryFromMetrics(
 
     return {
       studentId: s.student_id,
+      trackInstanceId: s.track_id,
       firstSeenMs: endMs,
       lastSeenMs: endMs,
       firstSeenLabel: timeLabel,
@@ -188,11 +194,70 @@ function synthesizeSummaryFromMetrics(
   };
 }
 
+function resolveSummary(input: PdfReportInput, generatedAt: Date): ClassroomSessionSummary {
+  return (
+    input.sessionSummary ??
+    synthesizeSummaryFromMetrics(
+      input.metrics,
+      input.timelineHistory,
+      input.sessionId,
+      input.sessionStartedAt,
+      generatedAt
+    )
+  );
+}
+
+function createDocContext() {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+  let y = MARGIN_TOP;
+  const ensureSpace = (neededHeight: number): number => {
+    if (y + neededHeight > PAGE_HEIGHT - MARGIN_BOTTOM) {
+      doc.addPage();
+      y = MARGIN_TOP;
+    }
+    return y;
+  };
+  const setY = (nextY: number) => {
+    y = nextY;
+    return y;
+  };
+  const getY = () => y;
+  return { doc, ensureSpace, setY, getY };
+}
+
+function drawReportTitle(
+  doc: jsPDF,
+  title: string,
+  subtitle: string,
+  y: number
+): number {
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15.5);
+  doc.setTextColor(17, 17, 17);
+  doc.text(title, MARGIN_LEFT, y);
+
+  let nextY = y + 5.3;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(75, 75, 75);
+  doc.text(subtitle, MARGIN_LEFT, nextY);
+
+  nextY += 3;
+  doc.setDrawColor(17, 17, 17);
+  doc.setLineWidth(0.6);
+  doc.line(MARGIN_LEFT, nextY, MARGIN_LEFT + CONTENT_WIDTH, nextY);
+  return nextY + 5;
+}
+
 function drawSectionHeading(
   doc: jsPDF,
   title: string,
   subtitle: string | null,
-  y: number,
   ensureSpace: (h: number) => number,
   minFollowUpHeight = 24
 ): number {
@@ -212,7 +277,7 @@ function drawSectionHeading(
   if (subtitle) {
     curY += 4.5;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.3);
+    doc.setFontSize(8.2);
     doc.setTextColor(85, 85, 85);
     doc.text(subtitle, MARGIN_LEFT, curY);
   }
@@ -223,7 +288,6 @@ function drawSectionHeading(
 function drawNoticeBox(
   doc: jsPDF,
   message: string,
-  y: number,
   ensureSpace: (h: number) => number
 ): number {
   const curY = ensureSpace(14);
@@ -236,6 +300,71 @@ function drawNoticeBox(
   doc.setTextColor(75, 75, 75);
   doc.text(message, MARGIN_LEFT + 3, curY + 6.8);
   return curY + 15;
+}
+
+function drawScopeDisclaimer(doc: jsPDF, ensureSpace: (h: number) => number): number {
+  const disclaimerText =
+    'Methodological Scope & Privacy Notice: EduSense processes camera frames locally in the browser. Metrics represent automated estimates of observable visual cues (gaze direction, head orientation, posture, eye-closure metrics, and device proximity) and do NOT constitute definitive psychological, cognitive, or medical measurements. Face snapshots (if permitted) remain strictly local and are never transmitted to Gemini or uploaded to external servers.';
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.8);
+  const discLines: string[] = doc.splitTextToSize(disclaimerText, CONTENT_WIDTH - 6);
+  const discBoxH = discLines.length * 3.8 + 5;
+  const curY = ensureSpace(discBoxH + 2);
+
+  doc.setDrawColor(160, 160, 160);
+  doc.setFillColor(245, 245, 245);
+  doc.rect(MARGIN_LEFT, curY, CONTENT_WIDTH, discBoxH, 'FD');
+  doc.setTextColor(65, 65, 65);
+  doc.text(discLines, MARGIN_LEFT + 3, curY + 4.3);
+  return curY + discBoxH + 4;
+}
+
+function applyHeadersAndFooters(
+  doc: jsPDF,
+  headerLabel: string,
+  generatedAt: Date
+): void {
+  const totalPages = doc.getNumberOfPages();
+  const headerStamp = formatDateTime(generatedAt);
+
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(17, 17, 17);
+    doc.text('EduSense', MARGIN_LEFT, 11);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(90, 90, 90);
+    doc.text(headerLabel, MARGIN_LEFT + 18, 11);
+    doc.text(`Generated: ${headerStamp}`, PAGE_WIDTH - MARGIN_RIGHT, 11, { align: 'right' });
+
+    doc.setDrawColor(180, 180, 180);
+    doc.setLineWidth(0.25);
+    doc.line(MARGIN_LEFT, 14, PAGE_WIDTH - MARGIN_RIGHT, 14);
+
+    doc.setDrawColor(180, 180, 180);
+    doc.setLineWidth(0.25);
+    doc.line(MARGIN_LEFT, PAGE_HEIGHT - 15, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 15);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    doc.setTextColor(100, 100, 100);
+    doc.text(
+      'Observable visual cues only — not definitive psychological attention measurements.',
+      MARGIN_LEFT,
+      PAGE_HEIGHT - 10
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(40, 40, 40);
+    doc.text(`Page ${p} of ${totalPages}`, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 10, {
+      align: 'right',
+    });
+  }
 }
 
 function drawTrendChart(
@@ -459,14 +588,12 @@ function drawStudentProfileSection(
   doc: jsPDF,
   rec: StudentSessionRecord,
   faceSnapshotsPermitted: boolean,
-  y: number,
-  ensureSpace: (h: number) => number
+  ensureSpace: (h: number) => number,
+  geminiReport?: GeminiReportData | null
 ): number {
   const cardH = 44;
-  // Reserve space for student subheading + card + table header + at least 1 row
   let curY = ensureSpace(cardH + 34);
 
-  // Student subheading bar
   doc.setFillColor(30, 30, 30);
   doc.rect(MARGIN_LEFT, curY, CONTENT_WIDTH, 7.2, 'F');
   doc.setFont('helvetica', 'bold');
@@ -485,12 +612,10 @@ function drawStudentProfileSection(
   );
   curY += 8.2;
 
-  // Profile Card Frame
   doc.setDrawColor(180, 180, 180);
   doc.setFillColor(250, 250, 250);
   doc.rect(MARGIN_LEFT, curY, CONTENT_WIDTH, cardH, 'FD');
 
-  // Right-side Face-Only Snapshot Box (34mm x 34mm inside 44mm card)
   const snapSize = 33;
   const snapX = MARGIN_LEFT + CONTENT_WIDTH - snapSize - 4;
   const snapY = curY + 3.5;
@@ -538,7 +663,7 @@ function drawStudentProfileSection(
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(6.8);
       doc.setTextColor(90, 90, 90);
-      doc.text(['Face Image', 'Not Available'], snapX + snapSize / 2, snapY + 15, {
+      doc.text(['Image Not', 'Available'], snapX + snapSize / 2, snapY + 15, {
         align: 'center',
       });
     }
@@ -546,12 +671,11 @@ function drawStudentProfileSection(
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(6.8);
     doc.setTextColor(90, 90, 90);
-    doc.text(['Face Image', 'Not Available'], snapX + snapSize / 2, snapY + 15, {
+    doc.text(['Image Not', 'Available'], snapX + snapSize / 2, snapY + 15, {
       align: 'center',
     });
   }
 
-  // Left-side Student Identification & Observation Summary
   const infoX = MARGIN_LEFT + 3.5;
   const infoW = CONTENT_WIDTH - snapSize - 12;
   const latest = rec.latestSnapshot;
@@ -589,7 +713,7 @@ function drawStudentProfileSection(
       }`,
     ],
     [
-      'Latest State & Mean Conf.',
+      'Data Quality & Status',
       `${latest.final_state || 'UNABLE TO DETERMINE'}${
         latestValid ? ` (${latest.engagement_pct.toFixed(1)}% eng.)` : ''
       } | Mean Conf.: ${avgConf}`,
@@ -618,138 +742,130 @@ function drawStudentProfileSection(
   );
 
   if (sortedTimeline.length === 0) {
-    return drawNoticeBox(
+    curY = drawNoticeBox(
       doc,
       `No chronological observation records captured for ${rec.studentId}.`,
-      curY,
       ensureSpace
     );
+  } else {
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
+      theme: 'grid',
+      showHead: 'everyPage',
+      headStyles: {
+        fillColor: [45, 45, 45],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.4,
+      },
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.2,
+        textColor: [25, 25, 25],
+        lineColor: [195, 195, 195],
+        lineWidth: 0.2,
+        cellPadding: 1.8,
+        overflow: 'linebreak',
+      },
+      columnStyles: {
+        0: { cellWidth: 27 },
+        1: { cellWidth: 28 },
+        2: { cellWidth: 24 },
+        3: { cellWidth: 20 },
+        4: { cellWidth: 27 },
+        5: { cellWidth: 38 },
+        6: { cellWidth: 18 },
+      },
+      head: [['Timestamp', 'Gaze', 'Head Pose', 'Posture', 'Eye Closure', 'Observation / State', 'Confidence']],
+      body: sortedTimeline.map((ev) => {
+        const tsStr = formatTimelineTimestamp(ev);
+        const obsText =
+          ev.status === 'Observed'
+            ? `${ev.engagementState}${
+                ev.engagementPct != null ? ` (${ev.engagementPct.toFixed(0)}%)` : ''
+              }${ev.phoneDetected ? ' [Phone]' : ''}${ev.handRaised ? ' [Hand]' : ''}`
+            : 'Insufficient Evidence';
+        const confText =
+          ev.status === 'Observed' && ev.confidencePct != null
+            ? `${ev.confidencePct.toFixed(1)}%`
+            : 'N/A';
+
+        return [
+          tsStr,
+          ev.gaze || 'Not Available',
+          ev.headPose || 'Not Available',
+          ev.posture || 'Not Available',
+          ev.eyeClosure || 'Not Available',
+          obsText,
+          confText,
+        ];
+      }),
+    });
+    curY = getLastAutoTableY(doc, curY) + 5;
   }
 
-  autoTable(doc, {
-    startY: curY,
-    margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
-    theme: 'grid',
-    showHead: 'everyPage',
-    headStyles: {
-      fillColor: [45, 45, 45],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 7.4,
-    },
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.2,
-      textColor: [25, 25, 25],
-      lineColor: [195, 195, 195],
-      lineWidth: 0.2,
-      cellPadding: 1.8,
-      overflow: 'linebreak',
-    },
-    columnStyles: {
-      0: { cellWidth: 27 },
-      1: { cellWidth: 28 },
-      2: { cellWidth: 24 },
-      3: { cellWidth: 20 },
-      4: { cellWidth: 27 },
-      5: { cellWidth: 38 },
-      6: { cellWidth: 18 },
-    },
-    head: [['Timestamp', 'Gaze', 'Head Pose', 'Posture', 'Eye Closure', 'Status', 'Confidence']],
-    body: sortedTimeline.map((ev) => {
-      const tsStr = formatTimelineTimestamp(ev);
-      const statusText =
-        ev.status === 'Observed'
-          ? `${ev.engagementState}${
-              ev.engagementPct != null ? ` (${ev.engagementPct.toFixed(0)}%)` : ''
-            }${ev.phoneDetected ? ' [Phone]' : ''}${ev.handRaised ? ' [Hand]' : ''}`
-          : 'Insufficient Evidence';
-      const confText =
-        ev.status === 'Observed' && ev.confidencePct != null
-          ? `${ev.confidencePct.toFixed(1)}%`
-          : 'N/A';
+  // Optional student-specific Gemini AI insights (only if valid & present for this exact ID)
+  const validGemini = Boolean(
+    geminiReport && geminiReport.available && !geminiReport.fallback_guidance?.is_fallback
+  );
+  const matchingInsight = validGemini
+    ? geminiReport?.student_insights?.find((si) => si.student_id === rec.studentId)
+    : undefined;
 
-      return [
-        tsStr,
-        ev.gaze || 'Not Available',
-        ev.headPose || 'Not Available',
-        ev.posture || 'Not Available',
-        ev.eyeClosure || 'Not Available',
-        statusText,
-        confText,
-      ];
-    }),
-  });
+  if (matchingInsight) {
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.4,
+        textColor: [25, 25, 25],
+        lineColor: [190, 190, 190],
+        lineWidth: 0.2,
+        cellPadding: 1.9,
+        overflow: 'linebreak',
+      },
+      columnStyles: {
+        0: { fontStyle: 'bold', fillColor: [243, 244, 246], cellWidth: 42 },
+        1: { cellWidth: 140 },
+      },
+      body: [
+        [`Gemini Insight (${rec.studentId})`, matchingInsight.summary],
+        ['Observed Pattern', matchingInsight.observed_pattern || 'Not Available'],
+        ['Cautious Suggestion', matchingInsight.cautious_suggestion || 'Not Available'],
+      ],
+    });
+    curY = getLastAutoTableY(doc, curY) + 7;
+  } else {
+    curY += 2;
+  }
 
-  return getLastAutoTableY(doc, curY) + 8;
+  return curY;
 }
 
-export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
-  const {
-    metrics,
-    timelineHistory,
-    geminiReport,
-    sessionId,
-    sessionStartedAt,
-    generatedAt = new Date(),
-    mediaSourceLabel = 'Browser Camera / Local Feed',
-  } = input;
-
-  const summary =
-    input.sessionSummary ??
-    synthesizeSummaryFromMetrics(metrics, timelineHistory, sessionId, sessionStartedAt, generatedAt);
-
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4',
-    compress: true,
-  });
-
+function drawClassroomOverviewAndAnalytics(
+  doc: jsPDF,
+  input: PdfReportInput,
+  summary: ClassroomSessionSummary,
+  generatedAt: Date,
+  ensureSpace: (h: number) => number,
+  setY: (nextY: number) => number,
+  includeStudentSummaryTable: boolean
+): void {
+  const { metrics, timelineHistory, mediaSourceLabel = 'Browser Camera / Local Feed' } = input;
   const activeStudents = metrics.students || [];
   const validCurrentFaces =
     metrics.valid_face_count ?? activeStudents.filter((s) => s.face_detected).length;
   const phoneCount =
     metrics.phone_distraction_count ?? activeStudents.filter((s) => Boolean(s.phone_detected)).length;
 
-  let y = MARGIN_TOP;
-
-  const ensureSpace = (neededHeight: number): number => {
-    if (y + neededHeight > PAGE_HEIGHT - MARGIN_BOTTOM) {
-      doc.addPage();
-      y = MARGIN_TOP;
-    }
-    return y;
-  };
-
-  // --- Title Header ---
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(17, 17, 17);
-  doc.text('EduSense Classroom Engagement & Observation Report', MARGIN_LEFT, y);
-
-  y += 5.5;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.8);
-  doc.setTextColor(75, 75, 75);
-  doc.text(
-    'Session Telemetry, Per-Student Chronological Timelines & Multimodal Analytics',
-    MARGIN_LEFT,
-    y
-  );
-
-  y += 3;
-  doc.setDrawColor(17, 17, 17);
-  doc.setLineWidth(0.6);
-  doc.line(MARGIN_LEFT, y, MARGIN_LEFT + CONTENT_WIDTH, y);
-  y += 5;
-
   // --- 1. Classroom Overview ---
-  y = drawSectionHeading(
+  let y = drawSectionHeading(
     doc,
     '1. Classroom Overview & Session Summary',
-    'Overview of recorded classroom session metadata, unique student tracks, and dashboard metrics.',
-    y,
+    'Overview of recorded classroom session metadata, unique student tracks, and live dashboard metrics.',
     ensureSpace,
     38
   );
@@ -783,18 +899,18 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
       [
         'Total Unique Students',
         String(summary.totalUniqueStudents),
-        'Current Active Students',
+        'Current / Final Active',
         String(summary.activeStudentCount),
       ],
       [
-        'Total Observations Recorded',
-        `${summary.totalObservationsRecorded} (${summary.validObservationsRecorded} valid)`,
+        'Total Valid Observations',
+        `${summary.validObservationsRecorded} / ${summary.totalObservationsRecorded} total`,
         'Media Input Source',
         mediaSourceLabel,
       ],
     ],
   });
-  y = getLastAutoTableY(doc, y) + 4;
+  y = setY(getLastAutoTableY(doc, y) + 4);
 
   const hasCurrentValid = validCurrentFaces > 0;
   autoTable(doc, {
@@ -852,14 +968,13 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
       ],
     ],
   });
-  y = getLastAutoTableY(doc, y) + 4;
+  y = setY(getLastAutoTableY(doc, y) + 4);
 
-  // Overall Session Summary paragraph
   const sessionDuration = formatDuration(summary.sessionEndMs - summary.sessionStartMs);
   const overviewText =
     summary.totalUniqueStudents === 0
-      ? `Overall Session Summary: Session ${summary.sessionId} ran for ${sessionDuration} with 0 detected students. No facial, gaze, posture, or engagement statistics were recorded.`
-      : `Overall Session Summary: Over ${sessionDuration}, EduSense tracked ${summary.totalUniqueStudents} unique anonymous student(s) (${summary.activeStudentCount} currently active) and recorded ${summary.totalObservationsRecorded} timestamped observation interval(s) (${summary.validObservationsRecorded} valid, ${summary.insufficientObservationsRecorded} insufficient evidence). Current classroom ECI is ${metrics.eci_score.toFixed(
+      ? `Final Session Summary: Session ${summary.sessionId} ran for ${sessionDuration} with 0 detected students. No facial, gaze, posture, or engagement statistics were recorded.`
+      : `Final Session Summary: Over ${sessionDuration}, EduSense tracked ${summary.totalUniqueStudents} unique anonymous student(s) (${summary.activeStudentCount} currently active) and recorded ${summary.totalObservationsRecorded} timestamped observation interval(s) (${summary.validObservationsRecorded} valid, ${summary.insufficientObservationsRecorded} insufficient evidence). Current classroom ECI is ${metrics.eci_score.toFixed(
           1
         )} (${metrics.eci_status}).`;
 
@@ -869,14 +984,13 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
   y = ensureSpace(overviewLines.length * 4.2 + 5);
   doc.setTextColor(30, 30, 30);
   doc.text(overviewLines, MARGIN_LEFT, y);
-  y += overviewLines.length * 4.2 + 5;
+  y = setY(y + overviewLines.length * 4.2 + 5);
 
   // --- 2. Classroom Analytics & Charts ---
   y = drawSectionHeading(
     doc,
     '2. Classroom Analytics & Session Trends',
-    'Distributions and trend charts derived strictly from recorded session observations.',
-    y,
+    'Visual observation distributions and trend charts derived strictly from recorded session data.',
     ensureSpace,
     40
   );
@@ -899,7 +1013,10 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
       1: { cellWidth: 136 },
     },
     body: [
-      ['Detection Summary', `${summary.totalUniqueStudents} unique track(s) | ${summary.validObservationsRecorded} valid obs. | ${summary.insufficientObservationsRecorded} insufficient obs.`],
+      [
+        'Detection Statistics',
+        `${summary.totalUniqueStudents} unique track(s) | ${summary.validObservationsRecorded} valid obs. | ${summary.insufficientObservationsRecorded} insufficient obs.`,
+      ],
       ['Gaze Distribution', formatDistributionMap(summary.gazeDistribution)],
       ['Head Pose Distribution', formatDistributionMap(summary.headPoseDistribution)],
       ['Posture Distribution', formatDistributionMap(summary.postureDistribution)],
@@ -907,42 +1024,105 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
       ['Expression Distribution', formatDistributionMap(summary.expressionDistribution)],
     ],
   });
-  y = getLastAutoTableY(doc, y) + 5;
+  y = setY(getLastAutoTableY(doc, y) + 5);
 
   const chartTimeline =
     summary.classroomTimeline.length > 0 ? summary.classroomTimeline : timelineHistory;
-  y = drawTrendChart(doc, chartTimeline, ensureSpace);
-  y = drawDistributionChart(doc, summary, ensureSpace);
+  y = setY(drawTrendChart(doc, chartTimeline, ensureSpace));
+  y = setY(drawDistributionChart(doc, summary, ensureSpace));
 
-  // --- 3. Individual Student Reports & Chronological Timelines ---
-  y = drawSectionHeading(
-    doc,
-    '3. Individual Student Reports & Chronological Timelines',
-    'Separate anonymous profile, representative face snapshot (when permitted), and timestamped timeline for every student.',
-    y,
-    ensureSpace,
-    30
-  );
-
-  if (summary.students.length === 0) {
-    y = drawNoticeBox(
+  if (includeStudentSummaryTable) {
+    y = drawSectionHeading(
       doc,
-      'Not Available — Zero students were detected during this classroom session.',
-      y,
-      ensureSpace
+      '3. Student-Wise Session Summary Table',
+      'Summary of every unique anonymous student detected during this session.',
+      ensureSpace,
+      26
     );
-  } else {
-    for (const rec of summary.students) {
-      y = drawStudentProfileSection(doc, rec, summary.faceSnapshotsPermitted, y, ensureSpace);
+    if (summary.students.length === 0) {
+      y = setY(
+        drawNoticeBox(
+          doc,
+          'Not Available — Zero students were detected during this session.',
+          ensureSpace
+        )
+      );
+    } else {
+      autoTable(doc, {
+        startY: y,
+        margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
+        theme: 'grid',
+        showHead: 'everyPage',
+        headStyles: {
+          fillColor: [30, 30, 30],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7.4,
+        },
+        styles: {
+          font: 'helvetica',
+          fontSize: 7.2,
+          textColor: [25, 25, 25],
+          lineColor: [190, 190, 190],
+          lineWidth: 0.2,
+          cellPadding: 1.8,
+          overflow: 'linebreak',
+        },
+        head: [
+          [
+            'Student ID',
+            'First - Last Seen',
+            'Duration',
+            'Valid / Total Obs.',
+            'Latest Gaze',
+            'Head / Posture',
+            'Latest State',
+            'Mean Conf.',
+          ],
+        ],
+        body: summary.students.map((rec) => {
+          const snap = rec.latestSnapshot;
+          const valid = hasValidFaceObservation(snap);
+          const confList = rec.timeline
+            .map((e) => e.confidencePct)
+            .filter((v): v is number => v != null);
+          const meanConf =
+            confList.length > 0
+              ? `${(confList.reduce((a, b) => a + b, 0) / confList.length).toFixed(1)}%`
+              : 'N/A';
+
+          return [
+            rec.studentId,
+            `${rec.firstSeenLabel} - ${rec.lastSeenLabel}`,
+            formatDuration(rec.lastSeenMs - rec.firstSeenMs),
+            `${rec.validObservations} / ${rec.totalObservations}`,
+            valid && snap.gaze_direction !== 'Unable to Determine'
+              ? snap.gaze_direction
+              : 'Insufficient Evidence',
+            `${valid && snap.head_pose && snap.head_pose !== 'Unknown' ? snap.head_pose : 'N/A'} / ${
+              snap.posture && snap.posture !== 'Unknown' ? snap.posture : 'N/A'
+            }`,
+            snap.final_state || 'UNABLE TO DETERMINE',
+            meanConf,
+          ];
+        }),
+      });
+      setY(getLastAutoTableY(doc, y) + 6);
     }
   }
+}
 
-  // --- 4. Gemini AI Insights ---
-  y = drawSectionHeading(
+function drawGeminiInsightsSection(
+  doc: jsPDF,
+  sectionNum: number,
+  geminiReport: GeminiReportData | null,
+  ensureSpace: (h: number) => number,
+  setY: (nextY: number) => number
+): number {
+  let y = drawSectionHeading(
     doc,
-    '4. Gemini AI Pedagogical Insights',
+    `${sectionNum}. Gemini AI Pedagogical Insights & Recommendations`,
     'Included only when a validated Gemini AI response is available; never fabricated locally.',
-    y,
     ensureSpace,
     26
   );
@@ -952,185 +1132,354 @@ export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
   );
 
   if (!hasValidGemini || !geminiReport) {
-    y = drawNoticeBox(
-      doc,
-      `AI Insights Not Available${
-        geminiReport?.fallback_guidance?.fallback_reason
-          ? ` (${geminiReport.fallback_guidance.fallback_reason})`
-          : ' — No validated Gemini AI analysis was generated in this session.'
+    return setY(
+      drawNoticeBox(
+        doc,
+        `AI Insights Not Available${
+          geminiReport?.fallback_guidance?.fallback_reason
+            ? ` (${geminiReport.fallback_guidance.fallback_reason})`
+            : ' — No validated Gemini AI analysis was generated in this session.'
+        }`,
+        ensureSpace
+      )
+    );
+  }
+
+  const aiRows: Array<[string, string]> = [
+    [
+      'Engine & Timestamp',
+      `${geminiReport.source}${
+        geminiReport.analyzed_at ? ` | Analyzed: ${geminiReport.analyzed_at}` : ''
       }`,
-      y,
-      ensureSpace
-    );
-  } else {
-    const aiRows: Array<[string, string]> = [
-      ['Engine & Timestamp', `${geminiReport.source}${geminiReport.analyzed_at ? ` | Analyzed: ${geminiReport.analyzed_at}` : ''}`],
-      ['Session Summary', geminiReport.session_summary || geminiReport.observations_summary || 'Not Available'],
-    ];
-    if (geminiReport.classroom_observations && geminiReport.classroom_observations.length > 0) {
-      aiRows.push([
-        'Classroom Observations',
-        geminiReport.classroom_observations.map((o) => `- ${o}`).join('\n'),
-      ]);
-    }
-    if (geminiReport.observed_trends && geminiReport.observed_trends.length > 0) {
-      aiRows.push([
-        'Observed Trends',
-        geminiReport.observed_trends.map((t) => `- ${t}`).join('\n'),
-      ]);
-    }
-    if (geminiReport.supporting_timestamps && geminiReport.supporting_timestamps.length > 0) {
-      aiRows.push(['Supporting Timestamps', geminiReport.supporting_timestamps.join(', ')]);
-    }
-    if (geminiReport.student_insights && geminiReport.student_insights.length > 0) {
-      aiRows.push([
-        'Individual Insights',
-        geminiReport.student_insights
-          .map(
-            (si) =>
-              `${si.student_id}: ${si.summary}${
-                si.cautious_suggestion ? ` (Suggestion: ${si.cautious_suggestion})` : ''
-              }`
-          )
-          .join('\n'),
-      ]);
-    }
-    if (geminiReport.recommendations && geminiReport.recommendations.length > 0) {
-      aiRows.push([
-        'AI Recommendations',
-        geminiReport.recommendations
-          .map(
-            (r, idx) =>
-              `${idx + 1}. ${r.recommendation}${r.rationale ? ` — Why: ${r.rationale}` : ''}${
-                r.supporting_evidence ? ` [${r.supporting_evidence}]` : ''
-              }`
-          )
-          .join('\n'),
-      ]);
-    } else if (geminiReport.pedagogical_recommendations?.length > 0) {
-      aiRows.push([
-        'AI Recommendations',
-        geminiReport.pedagogical_recommendations.map((r, i) => `${i + 1}. ${r}`).join('\n'),
-      ]);
-    }
-    if (geminiReport.answer_to_query) {
-      aiRows.push(['Answer to Query', geminiReport.answer_to_query]);
-    }
-    if (geminiReport.confidence_and_data_quality) {
-      aiRows.push(['Data Quality & Confidence', geminiReport.confidence_and_data_quality]);
-    }
+    ],
+    [
+      'Session Summary',
+      geminiReport.session_summary || geminiReport.observations_summary || 'Not Available',
+    ],
+  ];
+  if (geminiReport.classroom_observations && geminiReport.classroom_observations.length > 0) {
     aiRows.push([
-      'AI Limitations',
-      geminiReport.limitations || geminiReport.limitations_and_uncertainty || 'Not Available',
+      'Classroom Observations',
+      geminiReport.classroom_observations.map((o) => `- ${o}`).join('\n'),
     ]);
-
-    autoTable(doc, {
-      startY: y,
-      margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
-      theme: 'grid',
-      showHead: 'everyPage',
-      styles: {
-        font: 'helvetica',
-        fontSize: 7.7,
-        textColor: [25, 25, 25],
-        lineColor: [190, 190, 190],
-        lineWidth: 0.2,
-        cellPadding: 2.1,
-        overflow: 'linebreak',
-      },
-      columnStyles: {
-        0: { fontStyle: 'bold', fillColor: [243, 244, 246], cellWidth: 46 },
-        1: { cellWidth: 136 },
-      },
-      body: aiRows,
-    });
-    y = getLastAutoTableY(doc, y) + 6;
   }
-
-  // --- Methodological Scope & Privacy Notice ---
-  const disclaimerText =
-    'Methodological Scope & Privacy Notice: EduSense processes camera frames locally in the browser. Metrics represent automated estimates of observable visual cues (gaze direction, head orientation, posture, eye-closure metrics, and device proximity) and do NOT constitute definitive psychological, cognitive, or medical measurements. Face snapshots (if permitted) remain strictly local and are never transmitted to Gemini or uploaded to external servers.';
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(7.8);
-  const discLines: string[] = doc.splitTextToSize(disclaimerText, CONTENT_WIDTH - 6);
-  const discBoxH = discLines.length * 3.8 + 5;
-  y = ensureSpace(discBoxH + 2);
-
-  doc.setDrawColor(160, 160, 160);
-  doc.setFillColor(245, 245, 245);
-  doc.rect(MARGIN_LEFT, y, CONTENT_WIDTH, discBoxH, 'FD');
-  doc.setTextColor(65, 65, 65);
-  doc.text(discLines, MARGIN_LEFT + 3, y + 4.3);
-
-  // --- Running Header & Footer with Page Numbers across ALL pages ---
-  const totalPages = doc.getNumberOfPages();
-  const headerStamp = formatDateTime(generatedAt);
-
-  for (let p = 1; p <= totalPages; p++) {
-    doc.setPage(p);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(17, 17, 17);
-    doc.text('EduSense', MARGIN_LEFT, 11);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(90, 90, 90);
-    doc.text('Classroom Engagement & Observation Report', MARGIN_LEFT + 18, 11);
-    doc.text(`Generated: ${headerStamp}`, PAGE_WIDTH - MARGIN_RIGHT, 11, { align: 'right' });
-
-    doc.setDrawColor(180, 180, 180);
-    doc.setLineWidth(0.25);
-    doc.line(MARGIN_LEFT, 14, PAGE_WIDTH - MARGIN_RIGHT, 14);
-
-    doc.setDrawColor(180, 180, 180);
-    doc.setLineWidth(0.25);
-    doc.line(MARGIN_LEFT, PAGE_HEIGHT - 15, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 15);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.1);
-    doc.setTextColor(100, 100, 100);
-    doc.text(
-      'Observable visual cues only — not definitive psychological attention measurements.',
-      MARGIN_LEFT,
-      PAGE_HEIGHT - 10
-    );
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
-    doc.setTextColor(40, 40, 40);
-    doc.text(`Page ${p} of ${totalPages}`, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 10, {
-      align: 'right',
-    });
+  if (geminiReport.observed_trends && geminiReport.observed_trends.length > 0) {
+    aiRows.push([
+      'Observed Trends',
+      geminiReport.observed_trends.map((t) => `- ${t}`).join('\n'),
+    ]);
   }
+  if (geminiReport.supporting_timestamps && geminiReport.supporting_timestamps.length > 0) {
+    aiRows.push(['Supporting Timestamps', geminiReport.supporting_timestamps.join(', ')]);
+  }
+  if (geminiReport.student_insights && geminiReport.student_insights.length > 0) {
+    aiRows.push([
+      'Individual Insights',
+      geminiReport.student_insights
+        .map(
+          (si) =>
+            `${si.student_id}: ${si.summary}${
+              si.cautious_suggestion ? ` (Suggestion: ${si.cautious_suggestion})` : ''
+            }`
+        )
+        .join('\n'),
+    ]);
+  }
+  if (geminiReport.recommendations && geminiReport.recommendations.length > 0) {
+    aiRows.push([
+      'Evidence-Based Recommendations',
+      geminiReport.recommendations
+        .map((r, idx) => {
+          const parts = [`${idx + 1}. Action: ${r.recommendation}`];
+          if (r.observation) parts.push(`   Observed: ${r.observation}`);
+          if (r.supporting_evidence) parts.push(`   Evidence/Time: ${r.supporting_evidence}`);
+          if (r.rationale) parts.push(`   Why: ${r.rationale}`);
+          if (r.limitation) parts.push(`   Uncertainty: ${r.limitation}`);
+          return parts.join('\n');
+        })
+        .join('\n\n'),
+    ]);
+  } else if (geminiReport.pedagogical_recommendations?.length > 0) {
+    aiRows.push([
+      'AI Recommendations',
+      geminiReport.pedagogical_recommendations.map((r, i) => `${i + 1}. ${r}`).join('\n'),
+    ]);
+  }
+  if (geminiReport.answer_to_query) {
+    aiRows.push(['Answer to Query', geminiReport.answer_to_query]);
+  }
+  if (geminiReport.confidence_and_data_quality) {
+    aiRows.push(['Data Quality & Confidence', geminiReport.confidence_and_data_quality]);
+  }
+  aiRows.push([
+    'AI Limitations',
+    geminiReport.limitations || geminiReport.limitations_and_uncertainty || 'Not Available',
+  ]);
 
+  autoTable(doc, {
+    startY: y,
+    margin: { top: MARGIN_TOP, right: MARGIN_RIGHT, bottom: MARGIN_BOTTOM, left: MARGIN_LEFT },
+    theme: 'grid',
+    showHead: 'everyPage',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.7,
+      textColor: [25, 25, 25],
+      lineColor: [190, 190, 190],
+      lineWidth: 0.2,
+      cellPadding: 2.1,
+      overflow: 'linebreak',
+    },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [243, 244, 246], cellWidth: 46 },
+      1: { cellWidth: 136 },
+    },
+    body: aiRows,
+  });
+  return setY(getLastAutoTableY(doc, y) + 6);
+}
+
+/**
+ * Option 1: Overall Classroom Report (Classroom Overview, Analytics Charts,
+ * Student-Wise Summary Table, Gemini Classroom Insights, Recommendations & Limitations).
+ */
+export function buildOverallClassroomPdfDocument(input: PdfReportInput): jsPDF {
+  const generatedAt = input.generatedAt ?? new Date();
+  const summary = resolveSummary(input, generatedAt);
+  const { doc, ensureSpace, setY, getY } = createDocContext();
+
+  setY(
+    drawReportTitle(
+      doc,
+      'EduSense Overall Classroom Observation Report',
+      'Classroom Session Telemetry, Trend Analytics & Pedagogical Insights',
+      getY()
+    )
+  );
+
+  drawClassroomOverviewAndAnalytics(doc, input, summary, generatedAt, ensureSpace, setY, true);
+  setY(drawGeminiInsightsSection(doc, 4, input.geminiReport, ensureSpace, setY));
+  drawScopeDisclaimer(doc, ensureSpace);
+  applyHeadersAndFooters(doc, 'Overall Classroom Report', generatedAt);
   return doc;
 }
 
-export function downloadClassroomPdfReport(input: PdfReportInput): PdfDownloadResult {
+/**
+ * Option 2: Individual Student Report for a single specific Student ID.
+ */
+export function buildIndividualStudentPdfDocument(
+  input: PdfReportInput,
+  studentId: string
+): jsPDF {
   const generatedAt = input.generatedAt ?? new Date();
-  const filename = buildFilename(generatedAt);
+  const summary = resolveSummary(input, generatedAt);
+  const { doc, ensureSpace, setY, getY } = createDocContext();
 
+  setY(
+    drawReportTitle(
+      doc,
+      `EduSense Individual Student Report — ${studentId}`,
+      `Session ID: ${summary.sessionId} | Recorded Observation Profile & Chronological Timeline`,
+      getY()
+    )
+  );
+
+  const rec = summary.students.find((s) => s.studentId === studentId);
+  if (!rec) {
+    setY(
+      drawNoticeBox(
+        doc,
+        `Not Available — No session records found for ${studentId}.`,
+        ensureSpace
+      )
+    );
+  } else {
+    setY(
+      drawStudentProfileSection(
+        doc,
+        rec,
+        summary.faceSnapshotsPermitted,
+        ensureSpace,
+        input.geminiReport
+      )
+    );
+  }
+
+  drawScopeDisclaimer(doc, ensureSpace);
+  applyHeadersAndFooters(doc, `Individual Report (${studentId})`, generatedAt);
+  return doc;
+}
+
+/**
+ * Option 3: All Individual Student Reports Combined (1 dedicated section per student).
+ */
+export function buildAllStudentsPdfDocument(input: PdfReportInput): jsPDF {
+  const generatedAt = input.generatedAt ?? new Date();
+  const summary = resolveSummary(input, generatedAt);
+  const { doc, ensureSpace, setY, getY } = createDocContext();
+
+  setY(
+    drawReportTitle(
+      doc,
+      'EduSense Individual Student Reports Bundle',
+      `Session ${summary.sessionId} | ${summary.totalUniqueStudents} Tracked Student(s)`,
+      getY()
+    )
+  );
+
+  if (summary.students.length === 0) {
+    setY(
+      drawNoticeBox(
+        doc,
+        'Not Available — Zero students were detected during this classroom session.',
+        ensureSpace
+      )
+    );
+  } else {
+    summary.students.forEach((rec, idx) => {
+      if (idx > 0) {
+        doc.addPage();
+        setY(MARGIN_TOP);
+      }
+      setY(
+        drawStudentProfileSection(
+          doc,
+          rec,
+          summary.faceSnapshotsPermitted,
+          ensureSpace,
+          input.geminiReport
+        )
+      );
+    });
+  }
+
+  drawScopeDisclaimer(doc, ensureSpace);
+  applyHeadersAndFooters(doc, 'All Individual Student Reports', generatedAt);
+  return doc;
+}
+
+/**
+ * Comprehensive combined report (Classroom Overview + Analytics + Per-Student Profiles & Timelines + Gemini).
+ */
+export function buildPdfReportDocument(input: PdfReportInput): jsPDF {
+  const generatedAt = input.generatedAt ?? new Date();
+  const summary = resolveSummary(input, generatedAt);
+  const { doc, ensureSpace, setY, getY } = createDocContext();
+
+  setY(
+    drawReportTitle(
+      doc,
+      'EduSense Classroom Engagement & Observation Report',
+      'Session Telemetry, Per-Student Chronological Timelines & Multimodal Analytics',
+      getY()
+    )
+  );
+
+  drawClassroomOverviewAndAnalytics(doc, input, summary, generatedAt, ensureSpace, setY, false);
+
+  let y = drawSectionHeading(
+    doc,
+    '3. Individual Student Reports & Chronological Timelines',
+    'Separate anonymous profile, representative face snapshot (when permitted), and timestamped timeline for every student.',
+    ensureSpace,
+    30
+  );
+  setY(y);
+
+  if (summary.students.length === 0) {
+    setY(
+      drawNoticeBox(
+        doc,
+        'Not Available — Zero students were detected during this classroom session.',
+        ensureSpace
+      )
+    );
+  } else {
+    for (const rec of summary.students) {
+      setY(
+        drawStudentProfileSection(
+          doc,
+          rec,
+          summary.faceSnapshotsPermitted,
+          ensureSpace,
+          input.geminiReport
+        )
+      );
+    }
+  }
+
+  setY(drawGeminiInsightsSection(doc, 4, input.geminiReport, ensureSpace, setY));
+  drawScopeDisclaimer(doc, ensureSpace);
+  applyHeadersAndFooters(doc, 'Classroom Engagement & Observation Report', generatedAt);
+  return doc;
+}
+
+function saveBuiltPdf(
+  docBuilder: () => jsPDF,
+  filename: string,
+  reportType: PdfDownloadResult['reportType'],
+  saveHandler?: (doc: jsPDF, filename: string) => void
+): PdfDownloadResult {
   try {
-    const doc = buildPdfReportDocument({ ...input, generatedAt });
+    const doc = docBuilder();
     const pageCount = doc.getNumberOfPages();
-    if (input.saveHandler) {
-      input.saveHandler(doc, filename);
+    if (saveHandler) {
+      saveHandler(doc, filename);
     } else {
       doc.save(filename);
     }
-    return {
-      success: true,
-      filename,
-      pageCount,
-    };
+    return { success: true, filename, pageCount, reportType };
   } catch (err) {
     return {
       success: false,
       filename,
       pageCount: 0,
+      reportType,
       error: err instanceof Error ? err.message : 'Unknown error while generating PDF report.',
     };
   }
+}
+
+export function downloadOverallReport(input: PdfReportInput): PdfDownloadResult {
+  const generatedAt = input.generatedAt ?? new Date();
+  return saveBuiltPdf(
+    () => buildOverallClassroomPdfDocument({ ...input, generatedAt }),
+    buildFilename('EduSense_Overall_Report', generatedAt),
+    'overall',
+    input.saveHandler
+  );
+}
+
+export function downloadIndividualStudentReport(
+  input: PdfReportInput,
+  studentId: string
+): PdfDownloadResult {
+  const generatedAt = input.generatedAt ?? new Date();
+  const safeId = studentId.replace(/[^A-Za-z0-9_-]+/g, '_');
+  return saveBuiltPdf(
+    () => buildIndividualStudentPdfDocument({ ...input, generatedAt }, studentId),
+    buildFilename(`EduSense_${safeId}_Report`, generatedAt),
+    'individual',
+    input.saveHandler
+  );
+}
+
+export function downloadAllStudentsReport(input: PdfReportInput): PdfDownloadResult {
+  const generatedAt = input.generatedAt ?? new Date();
+  return saveBuiltPdf(
+    () => buildAllStudentsPdfDocument({ ...input, generatedAt }),
+    buildFilename('EduSense_All_Students_Report', generatedAt),
+    'all_students',
+    input.saveHandler
+  );
+}
+
+export function downloadClassroomPdfReport(input: PdfReportInput): PdfDownloadResult {
+  const generatedAt = input.generatedAt ?? new Date();
+  return saveBuiltPdf(
+    () => buildPdfReportDocument({ ...input, generatedAt }),
+    buildFilename('EduSense_Classroom_Report', generatedAt),
+    'combined',
+    input.saveHandler
+  );
 }

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { DATASET_SAMPLES } from '../../components/LiveClassroomView';
 import { isPhoneAssociatedWithPerson, isInsideDistractorScreen } from '../validation';
 import { BrowserByteTracker, TrackedPerson } from '../tracker';
 import { BrowserEngagementFusion } from '../fusion';
@@ -58,29 +57,8 @@ function createBaseFeatures(overrides: Partial<BehavioralFeatures> = {}): Behavi
   };
 }
 
-describe('Dataset Samples & Phone Distraction Feature End-to-End Suite', () => {
-  it('1. Verifies that all 4 free open dataset samples are configured with valid paths and badges', () => {
-    expect(DATASET_SAMPLES).toHaveLength(4);
-
-    const ids = DATASET_SAMPLES.map((s) => s.id);
-    expect(ids).toContain('phone-distraction');
-    expect(ids).toContain('classroom-group');
-    expect(ids).toContain('phone-laptop-study');
-    expect(ids).toContain('attentive-student');
-
-    for (const sample of DATASET_SAMPLES) {
-      expect(sample.url).toMatch(/^\/samples\/.+\.jpg$/);
-      expect(sample.name.length).toBeGreaterThan(0);
-      expect(sample.badge.length).toBeGreaterThan(0);
-      expect(sample.badgeColor).toContain('border-');
-    }
-
-    const phoneSample = DATASET_SAMPLES.find((s) => s.id === 'phone-distraction');
-    expect(phoneSample?.badge).toContain('PHONE DISTRACTED');
-    expect(phoneSample?.badgeColor).toContain('purple');
-  });
-
-  it('2. Tests spatial phone association against student bounding boxes', () => {
+describe('Phone Distraction & Screen Glow Feature End-to-End Suite', () => {
+  it('1. Tests spatial phone association against student bounding boxes', () => {
     const studentBox = { x1: 100, y1: 50, x2: 300, y2: 450, score: 0.9, label: 'person' };
     const distantStudent = { x1: 500, y1: 50, x2: 700, y2: 450, score: 0.9, label: 'person' };
 

@@ -245,9 +245,11 @@ def test_gemini_live_structured_json_invalid_json_quota_and_insufficient_data(mo
                                 "supporting_evidence": "none",
                             },
                             {
-                                "recommendation": "Keep current pacing based on rising front gaze.",
-                                "rationale": "Attention climbed between 10:00:00 and 10:00:20.",
+                                "observation": "Forward board gaze sustained with rising average attention.",
                                 "supporting_evidence": "avg_attention=85% at 10:00:20",
+                                "rationale": "Attention climbed between 10:00:00 and 10:00:20.",
+                                "recommendation": "Keep current pacing based on rising front gaze.",
+                                "limitation": "Visual cues alone cannot verify internal understanding.",
                             },
                         ],
                         "limitations": "Visual cues only.",
@@ -320,6 +322,9 @@ def test_gemini_live_structured_json_invalid_json_quota_and_insufficient_data(mo
     assert all("phone" not in r.recommendation.lower() for r in ok_rep.recommendations)
     assert all("phone" not in o.lower() for o in ok_rep.classroom_observations)
     assert ok_rep.supporting_timestamps == ["10:00:00", "10:00:20"]
+    assert len(ok_rep.recommendations) == 1
+    assert ok_rep.recommendations[0].observation.startswith("Forward board gaze")
+    assert "internal understanding" in ok_rep.recommendations[0].limitation
 
 
 
