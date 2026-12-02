@@ -166,3 +166,160 @@ def test_security_and_privacy_hardening():
     assert len(_cache) <= 80
 
 
+def test_gemini_live_structured_json_invalid_json_quota_and_insufficient_data(monkeypatch):
+    import json
+    import backend.gemini_service as gs
+
+    # Clear cache & throttle for isolated test runs
+    gs._cache.clear()
+    gs._last_call_time = 0.0
+
+    # Scenario 11: Insufficient live data (students tracked, 0 valid observations)
+    insuff_payload = gs.AggregateClassroomInput(
+        session_id="sess-insuff",
+        total_students=2,
+        total_unique_students=2,
+        valid_observations=0,
+        insufficient_evidence=2,
+        student_timelines=[
+            gs.StudentTimelineInput(
+                student_id="Student 01",
+                first_seen="10:00:00",
+                last_seen="10:00:05",
+                duration_sec=5,
+                valid_observations=0,
+                insufficient_observations=2,
+                timeline_events=["[10:00:00] Insufficient Evidence"],
+            )
+        ],
+    )
+    insuff_rep = gs.generate_gemini_report(insuff_payload)
+    assert insuff_rep.available is False
+    assert insuff_rep.insufficient_data_warning is True
+    assert "insufficient" in insuff_rep.headline.lower()
+
+    # Scenario 10: Mock Gemini returning invalid JSON -> safely handled as unavailable
+    class _FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+    class _FakeModels:
+        def __init__(self, mode="invalid_json"):
+            self.mode = mode
+
+        def generate_content(self, **kwargs):
+            if self.mode == "invalid_json":
+                return _FakeResp("{not valid json")
+            if self.mode == "quota_429":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED quota limit exceeded")
+            # Scenario 12: Valid JSON with hallucinated Student 99 & unsupported drowsy/phone claims
+            return _FakeResp(
+                json.dumps(
+                    {
+                        "headline": "Session Trend Report",
+                        "session_summary": "Student 01 stayed attentive; check Student 99 too.",
+                        "classroom_observations": [
+                            "Front gaze stayed high.",
+                            "Multiple students used their phone during lecture.",
+                        ],
+                        "observed_trends": ["Attention rose from 70% at 10:00:00 to 85% at 10:00:20."],
+                        "supporting_timestamps": ["10:00:00", "10:00:20"],
+                        "student_insights": [
+                            {
+                                "student_id": "Student 01",
+                                "summary": "Consistent forward gaze.",
+                                "observed_pattern": "Board gaze steady",
+                                "cautious_suggestion": "Maintain current pace.",
+                            },
+                            {
+                                "student_id": "Student 99",
+                                "summary": "Hallucinated student",
+                                "observed_pattern": "None",
+                                "cautious_suggestion": "None",
+                            },
+                        ],
+                        "recommendations": [
+                            {
+                                "recommendation": "Tell students to put their cell phone away.",
+                                "rationale": "Phone hallucination",
+                                "supporting_evidence": "none",
+                            },
+                            {
+                                "recommendation": "Keep current pacing based on rising front gaze.",
+                                "rationale": "Attention climbed between 10:00:00 and 10:00:20.",
+                                "supporting_evidence": "avg_attention=85% at 10:00:20",
+                            },
+                        ],
+                        "limitations": "Visual cues only.",
+                        "confidence_and_data_quality": "Mean confidence 91%.",
+                        "answer_to_query": None,
+                    }
+                )
+            )
+
+    class _FakeClient:
+        def __init__(self, mode):
+            self.models = _FakeModels(mode)
+
+    base_live_payload = gs.AggregateClassroomInput(
+        session_id="sess-live-test",
+        observation_start_time="10:00:00",
+        observation_end_time="10:00:20",
+        total_students=1,
+        total_unique_students=1,
+        total_observations_recorded=4,
+        valid_observations=1,
+        looking_toward_front=1,
+        drowsy_count=0,
+        phone_distracted=0,
+        avg_attention_score=85.0,
+        avg_confusion_index=10.0,
+        avg_confidence_pct=91.0,
+        gaze_distribution={"Looking at Board": 4},
+        head_pose_distribution={"Forward": 4},
+        posture_distribution={"Upright": 4},
+        eye_closure_summary={"Alert (Eyes Open)": 4},
+        trend_snapshots=[
+            gs.TrendSnapshotInput(time="10:00:00", attention=70.0, engagement=68.0, confusion=15.0),
+            gs.TrendSnapshotInput(time="10:00:20", attention=85.0, engagement=82.0, confusion=10.0),
+        ],
+        student_timelines=[
+            gs.StudentTimelineInput(
+                student_id="Student 01",
+                first_seen="10:00:00",
+                last_seen="10:00:20",
+                duration_sec=20,
+                valid_observations=4,
+                insufficient_observations=0,
+                avg_confidence_pct=91.0,
+                timeline_events=["[10:00:00 - 10:00:20] state=ATTENTIVE, gaze=Looking at Board"],
+            )
+        ],
+    )
+
+    monkeypatch.setattr(gs, "_get_genai_client", lambda: _FakeClient("invalid_json"))
+    gs._last_call_time = 0.0
+    inv_rep = gs.generate_gemini_report(base_live_payload)
+    assert inv_rep.available is False
+    assert "invalid json" in inv_rep.fallback_guidance.fallback_reason.lower()
+
+    # Scenario 9b: Quota 429 error handled cleanly
+    monkeypatch.setattr(gs, "_get_genai_client", lambda: _FakeClient("quota_429"))
+    gs._last_call_time = 0.0
+    q_rep = gs.generate_gemini_report(base_live_payload)
+    assert q_rep.available is False
+    assert "429" in q_rep.fallback_guidance.fallback_reason
+
+    # Scenario 12: Valid structured Gemini response with hallucination & unsupported claim scrubbing
+    monkeypatch.setattr(gs, "_get_genai_client", lambda: _FakeClient("hallucination_test"))
+    gs._last_call_time = 0.0
+    ok_rep = gs.generate_gemini_report(base_live_payload)
+    assert ok_rep.available is True
+    assert "Student 99" not in ok_rep.session_summary
+    assert [si.student_id for si in ok_rep.student_insights] == ["Student 01"]
+    assert all("phone" not in r.recommendation.lower() for r in ok_rep.recommendations)
+    assert all("phone" not in o.lower() for o in ok_rep.classroom_observations)
+    assert ok_rep.supporting_timestamps == ["10:00:00", "10:00:20"]
+
+
+

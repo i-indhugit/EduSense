@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { jsPDF } from 'jspdf';
 import { buildPdfReportDocument, downloadClassroomPdfReport } from '../pdfReportGenerator';
+import { ClassroomSessionRecorder } from '../../ai/sessionRecorder';
 import { ClassroomMetrics, StudentAnalytics, TimelinePoint } from '../../types/analytics';
 import { GeminiReportData } from '../../components/GeminiInsightsPanel';
 
@@ -9,13 +10,21 @@ function extractPdfText(doc: jsPDF): string {
   return internal.pages
     .slice(1)
     .map((p) => (Array.isArray(p) ? p.join('\n') : String(p)))
-    .join('\n');
+    .join('\n')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\');
 }
+
+// Valid minimal 1x1 JPEG data URL for verifying real face snapshot embedding without canvas
+const TINY_JPEG_DATA_URL =
+  'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
 function makeStudent(overrides: Partial<StudentAnalytics> = {}): StudentAnalytics {
   return {
     student_id: 'Student 01',
     face_detected: true,
+    face_quality: 0.85,
     confidence_pct: 92.4,
     attention_pct: 84.5,
     attention_status: 'Focused Behavior',
@@ -63,230 +72,257 @@ function makeMetrics(students: StudentAnalytics[], overrides: Partial<ClassroomM
     active_tracks: students.length,
     camera_connected: true,
     students,
-    recommendations: [
-      {
-        id: 'rec-1',
-        timestamp: '2026-12-02T14:30:00Z',
-        type: 'DROWSINESS',
-        severity: 'HIGH',
-        title: 'Observable Drowsiness Detected',
-        message: '1 student(s) showing sustained eye-closure cues.',
-        action: 'Consider an active learning prompt.',
-      },
-    ],
     ...overrides,
   };
 }
 
-describe('EduSense PDF Report Generator', () => {
-  it('generates valid multi-section PDF with exact classroom & student data', () => {
-    const students = [
-      makeStudent({ student_id: 'Student 01', final_state: 'ATTENTIVE', hand_raised: true }),
-      makeStudent({
-        student_id: 'Student 02',
-        final_state: 'DROWSY',
-        is_drowsy: true,
-        ear_value: 0.165,
-        perclos_pct: 42.0,
-        attention_pct: 22.0,
-        engagement_pct: 25.0,
-        gaze_direction: 'Looking Down / Away',
-        gaze_vector: 'Down',
-        head_pose: 'Looking Down',
-        pitch_deg: 18.4,
-        yaw_deg: 4.1,
-        posture: 'Slouching',
-        emotion: 'Sleepy',
-        reason_for_state: 'Sustained eye closure and downward head pitch.',
-      }),
-      makeStudent({
-        student_id: 'Student 03',
-        final_state: 'PHONE DISTRACTED',
-        phone_detected: true,
-        screen_glow_detected: true,
-        attention_pct: 19.0,
-        engagement_pct: 21.0,
-        gaze_direction: 'Looking Down / Away',
-        posture: 'Leaning',
-        reason_for_state: 'Phone screen light reflection with downward gaze.',
-      }),
-    ];
+describe('EduSense Advanced PDF Report Generator', () => {
+  it('1. Generates complete Classroom Overview, separate Student Profiles, face snapshots, timelines & live Gemini insights', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('session-adv-01', startMs);
 
-    const timeline: TimelinePoint[] = [
-      { time: '14:20:00', attention: 78, engagement: 74, confusion: 18 },
-      { time: '14:20:10', attention: 71.5, engagement: 69.8, confusion: 24.3 },
-    ];
+    const s1 = makeStudent({ student_id: 'Student 01', final_state: 'ATTENTIVE', hand_raised: true });
+    const s2 = makeStudent({
+      student_id: 'Student 02',
+      final_state: 'DROWSY',
+      is_drowsy: true,
+      ear_value: 0.165,
+      perclos_pct: 42.0,
+      attention_pct: 22.0,
+      engagement_pct: 25.0,
+      gaze_direction: 'Looking Down / Away',
+      head_pose: 'Looking Down',
+      posture: 'Slouching',
+      emotion: 'Sleepy',
+    });
+
+    recorder.recordMetrics(makeMetrics([s1, s2]), startMs);
+    recorder.recordMetrics(
+      makeMetrics([
+        makeStudent({ student_id: 'Student 01', gaze_direction: 'Looking Left', final_state: 'MODERATE', engagement_pct: 64.0 }),
+        s2,
+      ]),
+      startMs + 8000
+    );
+
+    const summary = recorder.getSessionSummary(makeMetrics([s1, s2]));
+    // Attach real valid face crop for Student 01 and leave Student 02 without image
+    summary.students[0].faceSnapshot = {
+      dataUrl: TINY_JPEG_DATA_URL,
+      quality: 0.88,
+      confidencePct: 92.4,
+      capturedAtMs: startMs,
+      capturedAtLabel: '10:00:00',
+      width: 64,
+      height: 64,
+    };
 
     const geminiReport: GeminiReportData = {
       available: true,
       source: 'Google Gemini (gemini-2.5-flash)',
-      headline: 'Moderate Engagement with Device Distraction',
-      observations_summary: '2 of 3 students show reduced engagement cues; 1 phone distraction and 1 drowsy cue observed.',
-      pedagogical_recommendations: ['Run a brief comprehension poll.', 'Use proximity check near Student 03.'],
-      limitations_and_uncertainty: 'Visual cues do not measure cognitive comprehension directly.',
-      answer_to_query: 'Engage the class with an interactive pair question.',
+      analyzed_at: '2026-12-02T10:00:15Z',
+      headline: 'Attention Shift Detected',
+      observations_summary: '2 unique students observed.',
+      session_summary: '2 unique students tracked across 8 seconds; Student 02 exhibited persistent drowsiness cues.',
+      classroom_observations: ['Gaze shifted briefly on Student 01; sustained drowsiness on Student 02.'],
+      observed_trends: ['Student 01 transitioned from board gaze to left gaze at 10:00:08.'],
+      supporting_timestamps: ['10:00:00', '10:00:08'],
+      student_insights: [
+        {
+          student_id: 'Student 01',
+          summary: 'Mostly board-focused with brief lateral gaze.',
+          observed_pattern: 'Forward -> Left',
+          cautious_suggestion: 'Check clarity with a quick question.',
+        },
+      ],
+      recommendations: [
+        {
+          recommendation: 'Run a brief stretch or active check-in.',
+          rationale: 'Student 02 showed sustained eyelid closure cues.',
+          supporting_evidence: 'drowsy_count=1 at 10:00:00',
+        },
+      ],
+      pedagogical_recommendations: ['Run a brief stretch or active check-in.'],
+      limitations_and_uncertainty: 'Visual cues do not measure cognitive comprehension.',
+      limitations: 'Visual cues do not measure cognitive comprehension.',
+      confidence_and_data_quality: 'Mean confidence > 90%.',
     };
 
     const doc = buildPdfReportDocument({
-      metrics: makeMetrics(students),
-      timelineHistory: timeline,
+      metrics: makeMetrics([s1, s2]),
+      timelineHistory: [
+        { time: '10:00:00', attention: 78, engagement: 74, confusion: 15 },
+        { time: '10:00:08', attention: 71.5, engagement: 69.8, confusion: 24.3 },
+      ],
       geminiReport,
-      sessionId: 'session-test-001',
-      sessionStartedAt: new Date('2026-12-02T14:15:00Z'),
-      generatedAt: new Date('2026-12-02T14:25:00Z'),
+      sessionSummary: summary,
+      sessionId: 'session-adv-01',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 10000),
       mediaSourceLabel: 'Browser Camera (Front)',
-    });
-
-    const output = doc.output();
-    expect(output.startsWith('%PDF-')).toBe(true);
-
-    const text = extractPdfText(doc);
-    expect(text).toContain('EduSense Classroom Engagement & Observation Report');
-    expect(text).toContain('session-test-001');
-    expect(text).toContain('74.2');
-    expect(text).toContain('71.5%');
-    expect(text).toContain('69.8%');
-    expect(text).toContain('Student 01');
-    expect(text).toContain('Student 02');
-    expect(text).toContain('Student 03');
-    expect(text).toContain('Screen Glow');
-    expect(text).toContain('0.165');
-    expect(text).toContain('42.0%');
-    expect(text).toContain('Moderate Engagement with Device Distraction');
-    expect(text).toContain('Page 1 of');
-    expect(text).toContain('not definitive psychological attention measurements');
-  });
-
-  it('displays Insufficient Evidence and Not Available when student face or observations are unavailable', () => {
-    const partialStudent = makeStudent({
-      student_id: 'Student 04',
-      face_detected: false,
-      final_state: 'UNABLE TO DETERMINE',
-      status: 'Unavailable',
-      attention_pct: 0,
-      engagement_pct: 0,
-      gaze_direction: 'Unable to Determine',
-      head_pose: 'Unknown',
-      pitch_deg: null,
-      yaw_deg: null,
-      roll_deg: null,
-      emotion: 'Unable to Determine',
-      posture: 'Upright',
-      pose_visible: true,
-      ear_value: 0,
-      perclos_pct: 0,
-      confidence_pct: 0,
-      reason_for_state: 'Facial region occluded or turned away.',
-    });
-
-    const doc = buildPdfReportDocument({
-      metrics: makeMetrics([partialStudent], {
-        eci_score: 0,
-        eci_status: 'No Face Detected',
-        avg_attention: 0,
-        avg_engagement: 0,
-        avg_confusion: 0,
-        valid_face_count: 0,
-      }),
-      timelineHistory: [],
-      geminiReport: null,
-      sessionId: 'session-partial-002',
-      sessionStartedAt: new Date('2026-12-02T14:00:00Z'),
-      generatedAt: new Date('2026-12-02T14:05:00Z'),
-    });
-
-    const text = extractPdfText(doc);
-    expect(text).toContain('Student 04');
-    expect(text).toContain('Insufficient Evidence');
-    expect(text).toContain('Not Available');
-    expect(text).toContain('Upright');
-    expect(text).toContain('AI-Generated Summary: Not Available');
-  });
-
-  it('handles zero detected students cleanly without fabricated statistics', () => {
-    const doc = buildPdfReportDocument({
-      metrics: makeMetrics([], {
-        eci_score: 0,
-        eci_status: 'No Face Detected',
-        avg_attention: 0,
-        avg_engagement: 0,
-        avg_participation: 0,
-        avg_confusion: 0,
-        drowsy_count: 0,
-        hand_raise_count: 0,
-        phone_distraction_count: 0,
-        live_detected_persons: 0,
-        valid_face_count: 0,
-        active_tracks: 0,
-        recommendations: [],
-      }),
-      timelineHistory: [],
-      geminiReport: null,
-      sessionId: 'session-empty-003',
-      sessionStartedAt: new Date('2026-12-02T14:00:00Z'),
-      generatedAt: new Date('2026-12-02T14:01:00Z'),
     });
 
     expect(doc.output().startsWith('%PDF-')).toBe(true);
     const text = extractPdfText(doc);
-    expect(text).toContain('Zero students are currently detected');
+    expect(text).toContain('1. Classroom Overview & Session Summary');
+    expect(text).toContain('2. Classroom Analytics & Session Trends');
+    expect(text).toContain('3. Individual Student Reports & Chronological Timelines');
+    expect(text).toContain('4. Gemini AI Pedagogical Insights');
+    expect(text).toContain('Student Profile: Student 01');
+    expect(text).toContain('Student Profile: Student 02');
+    expect(text).toContain('Face Crop @ 10:00:00');
     expect(text).toContain('Not Available');
-    expect(text).toContain('recorded 0 active student tracks');
+    expect(text).toContain('Student 02 exhibited persistent drowsiness cues');
+    expect(text).toContain('Page 1 of');
   });
 
-  it('paginates cleanly across multiple pages with running header and page numbers when many students are tracked', () => {
-    const manyStudents = Array.from({ length: 16 }, (_, idx) =>
-      makeStudent({
-        student_id: `Student ${String(idx + 1).padStart(2, '0')}`,
-        attention_pct: 70 + (idx % 20),
-        engagement_pct: 68 + (idx % 20),
-      })
-    );
+  it('2. Shows AI Insights Not Available when Gemini is unavailable/fallback and handles disabled face privacy setting', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-priv', startMs);
+    recorder.setFaceSnapshotsPermitted(false);
+
+    const occluded = makeStudent({
+      student_id: 'Student 01',
+      face_detected: false,
+      final_state: 'UNABLE TO DETERMINE',
+      gaze_direction: 'Unable to Determine',
+      head_pose: 'Unknown',
+      posture: 'Upright',
+      confidence_pct: 0,
+      engagement_pct: 0,
+      attention_pct: 0,
+    });
+    recorder.recordMetrics(makeMetrics([occluded]), startMs);
+    const summary = recorder.getSessionSummary(makeMetrics([occluded]));
+
+    const fallbackGemini: GeminiReportData = {
+      available: false,
+      source: 'Telemetry Fallback (Gemini API key not configured)',
+      headline: 'Telemetry Summary',
+      observations_summary: 'Fallback',
+      pedagogical_recommendations: ['None'],
+      limitations_and_uncertainty: 'Visual cues only.',
+      fallback_guidance: {
+        is_fallback: true,
+        fallback_reason: 'Gemini API key not configured',
+      },
+    };
 
     const doc = buildPdfReportDocument({
-      metrics: makeMetrics(manyStudents),
-      timelineHistory: [
-        { time: '14:00:00', attention: 75, engagement: 72, confusion: 15 },
-        { time: '14:01:00', attention: 79, engagement: 76, confusion: 14 },
-        { time: '14:02:00', attention: 77, engagement: 74, confusion: 16 },
-      ],
+      metrics: makeMetrics([occluded], { eci_score: 0, valid_face_count: 0, avg_attention: 0, avg_engagement: 0 }),
+      timelineHistory: [],
+      geminiReport: fallbackGemini,
+      sessionSummary: summary,
+      sessionId: 'sess-priv',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 5000),
+    });
+
+    const text = extractPdfText(doc);
+    expect(text).toContain('AI Insights Not Available (Gemini API key not configured)');
+    expect(text).toContain('Face Images');
+    expect(text).toContain('Privacy Setting');
+    expect(text).toContain('Insufficient Evidence');
+    expect(text).toContain('N/A');
+  });
+
+  it('3. Handles empty classroom session cleanly without fabricated statistics', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-empty', startMs);
+    const emptyMetrics = makeMetrics([], {
+      eci_score: 0,
+      eci_status: 'No Face Detected',
+      avg_attention: 0,
+      avg_engagement: 0,
+      avg_participation: 0,
+      avg_confusion: 0,
+    });
+    const summary = recorder.getSessionSummary(emptyMetrics);
+
+    const doc = buildPdfReportDocument({
+      metrics: emptyMetrics,
+      timelineHistory: [],
       geminiReport: null,
-      sessionId: 'session-multi-004',
-      sessionStartedAt: new Date('2026-12-02T14:00:00Z'),
-      generatedAt: new Date('2026-12-02T14:03:00Z'),
+      sessionSummary: summary,
+      sessionId: 'sess-empty',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 5000),
+    });
+
+    const text = extractPdfText(doc);
+    expect(text).toContain('Zero students were detected during this classroom session');
+    expect(text).toContain('AI Insights Not Available');
+  });
+
+  it('4. Continues large chronological observation timelines cleanly across multiple pages with repeated headers', () => {
+    const startMs = new Date('2026-12-02T10:00:00Z').getTime();
+    const recorder = new ClassroomSessionRecorder('sess-large', startMs, {
+      observationIntervalMs: 1000,
+    });
+
+    for (let i = 0; i < 36; i++) {
+      const s1 = makeStudent({
+        student_id: 'Student 01',
+        gaze_direction: i % 2 === 0 ? 'Looking at Board' : 'Looking Left',
+        head_pose: i % 2 === 0 ? 'Forward' : 'Looking Left',
+        final_state: i % 2 === 0 ? 'ATTENTIVE' : 'MODERATE',
+      });
+      const s2 = makeStudent({
+        student_id: 'Student 02',
+        gaze_direction: i % 3 === 0 ? 'Looking Down / Away' : 'Looking at Board',
+        phone_detected: i % 3 === 0,
+        final_state: i % 3 === 0 ? 'PHONE DISTRACTED' : 'ATTENTIVE',
+      });
+      recorder.recordMetrics(makeMetrics([s1, s2]), startMs + i * 2000);
+    }
+
+    const summary = recorder.getSessionSummary(makeMetrics([makeStudent({ student_id: 'Student 01' }), makeStudent({ student_id: 'Student 02' })]));
+    const timeline: TimelinePoint[] = Array.from({ length: 12 }, (_, idx) => ({
+      time: `10:0${Math.floor(idx / 6)}:${String((idx * 10) % 60).padStart(2, '0')}`,
+      attention: 75 - idx,
+      engagement: 72 - idx,
+      confusion: 15 + idx,
+    }));
+
+    const doc = buildPdfReportDocument({
+      metrics: makeMetrics([makeStudent({ student_id: 'Student 01' }), makeStudent({ student_id: 'Student 02' })]),
+      timelineHistory: timeline,
+      geminiReport: null,
+      sessionSummary: summary,
+      sessionId: 'sess-large',
+      sessionStartedAt: new Date(startMs),
+      generatedAt: new Date(startMs + 80000),
     });
 
     const pages = doc.getNumberOfPages();
-    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(pages).toBeGreaterThanOrEqual(3);
     const text = extractPdfText(doc);
     expect(text).toContain(`Page 1 of ${pages}`);
     expect(text).toContain(`Page ${pages} of ${pages}`);
-    expect(text).toContain('Student 16');
+    expect(text).toContain('Student Profile: Student 01');
+    expect(text).toContain('Student Profile: Student 02');
   });
 
-  it('returns success/error metadata gracefully from downloadClassroomPdfReport', () => {
+  it('5. Returns success/error metadata gracefully from downloadClassroomPdfReport', () => {
     const saveMock = vi.fn();
-
     const okRes = downloadClassroomPdfReport({
       metrics: makeMetrics([makeStudent()]),
       timelineHistory: [],
       geminiReport: null,
-      sessionId: 'session-save-005',
-      sessionStartedAt: new Date('2026-12-02T14:00:00Z'),
-      generatedAt: new Date('2026-12-02T14:05:00Z'),
+      sessionId: 'sess-save',
+      sessionStartedAt: new Date('2026-12-02T10:00:00Z'),
       saveHandler: saveMock,
     });
     expect(okRes.success).toBe(true);
     expect(okRes.filename).toMatch(/^EduSense_Classroom_Report_.*\.pdf$/);
-    expect(okRes.pageCount).toBeGreaterThanOrEqual(1);
     expect(saveMock).toHaveBeenCalledTimes(1);
 
     const failRes = downloadClassroomPdfReport({
       metrics: makeMetrics([makeStudent()]),
       timelineHistory: [],
       geminiReport: null,
-      sessionId: 'session-save-006',
-      sessionStartedAt: new Date('2026-12-02T14:00:00Z'),
+      sessionId: 'sess-fail',
+      sessionStartedAt: new Date('2026-12-02T10:00:00Z'),
       saveHandler: () => {
         throw new Error('Disk write blocked');
       },

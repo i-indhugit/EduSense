@@ -11,10 +11,27 @@ import { SingleStudentView } from './components/SingleStudentView';
 import { GeminiInsightsPanel, GeminiReportData } from './components/GeminiInsightsPanel';
 import { ToastContainer, ToastMessage } from './components/common/ToastContainer';
 import { BrowserAiDiagnostics, BrowserAiPipeline, drawOverlayBoxes } from './ai/detector';
+import { ClassroomSessionRecorder } from './ai/sessionRecorder';
 import { API_BASE_URL, getApiBaseUrl } from './config';
-import { ClassroomMetrics, StudentAnalytics, TimelinePoint } from './types/analytics';
+import {
+  ClassroomMetrics,
+  ClassroomSessionSummary,
+  StudentAnalytics,
+  TimelinePoint,
+} from './types/analytics';
 import { downloadClassroomPdfReport } from './utils/pdfReportGenerator';
-import { LayoutGrid, User, RefreshCw, Video, Cpu, Database, Upload, FileDown } from 'lucide-react';
+import {
+  LayoutGrid,
+  User,
+  RefreshCw,
+  Video,
+  Cpu,
+  Upload,
+  FileDown,
+  ShieldCheck,
+  ShieldOff,
+  Trash2,
+} from 'lucide-react';
 
 const initialMetrics: ClassroomMetrics = {
   eci_score: 0.0,
@@ -71,6 +88,13 @@ export function App() {
   const lastUiUpdateRef = useRef<number>(0);
   const sessionIdRef = useRef<string>(`session-${Date.now()}`);
   const sessionStartRef = useRef<Date>(new Date());
+  const sessionRecorderRef = useRef<ClassroomSessionRecorder>(
+    new ClassroomSessionRecorder(sessionIdRef.current, sessionStartRef.current.getTime())
+  );
+  const [faceSnapshotsPermitted, setFaceSnapshotsPermitted] = useState<boolean>(true);
+  const [sessionSummary, setSessionSummary] = useState<ClassroomSessionSummary>(() =>
+    sessionRecorderRef.current.getSessionSummary(initialMetrics)
+  );
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -101,10 +125,12 @@ export function App() {
           ? `Browser Camera (${cameraFacingMode === 'user' ? 'Front' : 'Back'})`
           : 'Camera Off / Idle';
 
+      const currentSummary = sessionRecorderRef.current.getSessionSummary(metrics);
       const result = downloadClassroomPdfReport({
         metrics,
         timelineHistory,
         geminiReport,
+        sessionSummary: currentSummary,
         sessionId: sessionIdRef.current,
         sessionStartedAt: sessionStartRef.current,
         mediaSourceLabel: sourceLabel,
@@ -144,11 +170,57 @@ export function App() {
     addToast,
   ]);
 
-  const applyAnalyticsUpdate = useCallback((analytics: ClassroomMetrics) => {
-    setMetrics(analytics);
+  const handleToggleFaceSnapshots = useCallback(() => {
+    setFaceSnapshotsPermitted((prev) => {
+      const next = !prev;
+      sessionRecorderRef.current.setFaceSnapshotsPermitted(next);
+      setSessionSummary(sessionRecorderRef.current.getSessionSummary(metrics));
+      addToast({
+        type: next ? 'info' : 'warning',
+        title: next ? 'Face Snapshots Enabled' : 'Face Snapshots Disabled',
+        message: next
+          ? 'One representative face-only crop per student may be stored in private session RAM.'
+          : 'Temporary face snapshots deleted from session memory and excluded from PDF.',
+      });
+      return next;
+    });
+  }, [metrics, addToast]);
 
+  const handleResetSession = useCallback(() => {
     const now = Date.now();
-    if (now - lastTimelinePushRef.current >= 2000 && (analytics.valid_face_count ?? 0) > 0) {
+    const newId = `session-${now}`;
+    sessionIdRef.current = newId;
+    sessionStartRef.current = new Date(now);
+    pipelineRef.current.resetSession();
+    sessionRecorderRef.current.reset(newId, now);
+    sessionRecorderRef.current.setFaceSnapshotsPermitted(faceSnapshotsPermitted);
+    setTimelineHistory([]);
+    setGeminiReport(null);
+    setMetrics(initialMetrics);
+    setSessionSummary(sessionRecorderRef.current.getSessionSummary(initialMetrics));
+    addToast({
+      type: 'info',
+      title: 'Session Cleared',
+      message: 'All recorded timelines and temporary face snapshots have been deleted.',
+    });
+  }, [faceSnapshotsPermitted, addToast]);
+
+  const applyAnalyticsUpdate = useCallback(
+    (
+      analytics: ClassroomMetrics,
+      source?: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement,
+      srcW = 0,
+      srcH = 0,
+      alreadyRecorded = false
+    ) => {
+      const now = Date.now();
+      if (!alreadyRecorded) {
+        sessionRecorderRef.current.recordMetrics(analytics, now, source, srcW, srcH);
+      }
+      setMetrics(analytics);
+      setSessionSummary(sessionRecorderRef.current.getSessionSummary(analytics));
+
+      if (now - lastTimelinePushRef.current >= 2000 && (analytics.valid_face_count ?? 0) > 0) {
       lastTimelinePushRef.current = now;
       const label = new Date().toLocaleTimeString([], {
         hour12: false,
@@ -229,10 +301,21 @@ export function App() {
     };
   }, [modelRetryTick, addToast]);
 
-  // Cleanup models on unmount
+  // Cleanup models & temporary face snapshots on unmount / unload
   useEffect(() => {
     const pipeline = pipelineRef.current;
+    const recorder = sessionRecorderRef.current;
+    const handleBeforeUnload = () => {
+      recorder.clearAllFaceSnapshots();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', handleBeforeUnload);
+    }
     return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+      }
+      recorder.clearAllFaceSnapshots();
       pipeline.dispose();
     };
   }, []);
@@ -366,7 +449,7 @@ export function App() {
             if (overlayCanvasRef.current) {
               drawOverlayBoxes(overlayCanvasRef.current, canvas.width, canvas.height, res.students || []);
             }
-            applyAnalyticsUpdate(res);
+            applyAnalyticsUpdate(res, canvas, canvas.width, canvas.height);
           }
         }
       };
@@ -413,7 +496,7 @@ export function App() {
               if (overlayCanvasRef.current) {
                 drawOverlayBoxes(overlayCanvasRef.current, canvas.width, canvas.height, res.students || []);
               }
-              applyAnalyticsUpdate(res);
+              applyAnalyticsUpdate(res, canvas, canvas.width, canvas.height);
             }
           }
         };
@@ -484,6 +567,7 @@ export function App() {
 
       const result = pipelineRef.current.processVideoFrame(source, now, true);
       if (result) {
+        sessionRecorderRef.current.recordMetrics(result, Date.now(), source, srcW, srcH);
         if (canvas) {
           drawOverlayBoxes(canvas, srcW, srcH, result.students || []);
         }
@@ -492,7 +576,7 @@ export function App() {
         // Completely eliminates DOM thrashing, card resizing, and UI shaking!
         if (now - lastUiUpdateRef.current >= 300) {
           lastUiUpdateRef.current = now;
-          applyAnalyticsUpdate(result);
+          applyAnalyticsUpdate(result, source, srcW, srcH, true);
         }
       }
     };
@@ -602,10 +686,38 @@ export function App() {
 
             <button
               type="button"
+              onClick={handleToggleFaceSnapshots}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border cursor-pointer transition-all ${
+                faceSnapshotsPermitted
+                  ? 'bg-zinc-900 hover:bg-zinc-800 text-emerald-300 border-zinc-700'
+                  : 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border-amber-800/80'
+              }`}
+              title="Toggle whether 1 local face-only crop per student can be saved in private session RAM for PDF reports"
+            >
+              {faceSnapshotsPermitted ? (
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <ShieldOff className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>{faceSnapshotsPermitted ? 'Face Snapshots: On' : 'Face Snapshots: Off'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetSession}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 cursor-pointer transition-all"
+              title="Clear recorded timelines and delete temporary face snapshots"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Clear Session</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleDownloadPdf}
               disabled={downloadingPdf}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-zinc-100 hover:bg-white text-zinc-950 border border-zinc-300 shadow-sm cursor-pointer transition-all disabled:opacity-50"
-              title="Download classroom engagement & observation report as PDF"
+              title="Download classroom engagement, student face snapshots, timelines, and AI report as PDF"
             >
               <FileDown className="w-3.5 h-3.5 text-emerald-700" />
               <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
@@ -726,6 +838,7 @@ export function App() {
 
             <GeminiInsightsPanel
               metrics={metrics}
+              sessionSummary={sessionSummary}
               backendOnline={backendOnline}
               onReportUpdate={setGeminiReport}
               onDownloadPdf={handleDownloadPdf}

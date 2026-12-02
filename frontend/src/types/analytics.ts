@@ -132,9 +132,76 @@ export interface TeacherRecommendation {
 
 export interface TimelinePoint {
   time: string;
+  timestampMs?: number;
   attention: number;
   engagement: number;
   confusion: number;
+  activeStudents?: number;
+  validFaces?: number;
+}
+
+export interface StudentFaceSnapshot {
+  dataUrl: string;
+  quality: number;
+  confidencePct: number;
+  capturedAtMs: number;
+  capturedAtLabel: string;
+  width: number;
+  height: number;
+}
+
+export interface StudentTimelineEntry {
+  startTimestampMs: number;
+  endTimestampMs: number;
+  startTimeLabel: string;
+  endTimeLabel: string;
+  gaze: string;
+  headPose: string;
+  posture: string;
+  eyeClosure: string;
+  isDrowsy: boolean;
+  engagementState: string;
+  engagementPct: number | null;
+  attentionPct: number | null;
+  confidencePct: number | null;
+  status: 'Observed' | 'Insufficient Evidence';
+  phoneDetected: boolean;
+  handRaised: boolean;
+  observationCount: number;
+}
+
+export interface StudentSessionRecord {
+  studentId: string;
+  firstSeenMs: number;
+  lastSeenMs: number;
+  firstSeenLabel: string;
+  lastSeenLabel: string;
+  totalObservations: number;
+  validObservations: number;
+  insufficientObservations: number;
+  latestSnapshot: StudentAnalytics;
+  faceSnapshot: StudentFaceSnapshot | null;
+  timeline: StudentTimelineEntry[];
+}
+
+export interface ClassroomSessionSummary {
+  sessionId: string;
+  sessionStartMs: number;
+  sessionEndMs: number;
+  totalUniqueStudents: number;
+  activeStudentCount: number;
+  totalObservationsRecorded: number;
+  validObservationsRecorded: number;
+  insufficientObservationsRecorded: number;
+  gazeDistribution: Record<string, number>;
+  headPoseDistribution: Record<string, number>;
+  postureDistribution: Record<string, number>;
+  eyeClosureDistribution: Record<string, number>;
+  stateDistribution: Record<string, number>;
+  expressionDistribution: Record<string, number>;
+  students: StudentSessionRecord[];
+  classroomTimeline: TimelinePoint[];
+  faceSnapshotsPermitted: boolean;
 }
 
 export interface ClassroomMetrics {
