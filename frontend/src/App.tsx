@@ -606,6 +606,8 @@ export function App() {
   const focusedStudent = studentsList.find((s) => s.student_id === focusedStudentId) || studentsList[0];
   const perf = metrics.performance || { fps: 0.0, latency_ms: 0.0 };
 
+  const capturedSnapshotsCount = sessionSummary.students.filter((s) => Boolean(s.faceSnapshot)).length;
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans antialiased selection:bg-emerald-600 selection:text-white">
       <Header
@@ -699,7 +701,11 @@ export function App() {
               ) : (
                 <ShieldOff className="w-3.5 h-3.5 text-amber-400" />
               )}
-              <span>{faceSnapshotsPermitted ? 'Face Snapshots: On' : 'Face Snapshots: Off'}</span>
+              <span>
+                {faceSnapshotsPermitted
+                  ? `Face Snapshots: On (${capturedSnapshotsCount})`
+                  : 'Face Snapshots: Off'}
+              </span>
             </button>
 
             <button

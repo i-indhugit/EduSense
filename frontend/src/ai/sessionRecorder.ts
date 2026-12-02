@@ -103,6 +103,7 @@ export class ClassroomSessionRecorder {
   private lastClassroomSampleMs = 0;
   private faceSnapshotsPermitted = true;
   private cropCanvas: HTMLCanvasElement | null = null;
+  private fallbackFrameCanvas: HTMLCanvasElement | null = null;
 
   private readonly observationIntervalMs: number;
   private readonly disappearGapMs: number;
@@ -125,8 +126,8 @@ export class ClassroomSessionRecorder {
     this.maxTimelineEntriesPerStudent = config.maxTimelineEntriesPerStudent ?? 150;
     this.maxStudents = config.maxStudents ?? 100;
     this.maxClassroomTimelinePoints = config.maxClassroomTimelinePoints ?? 180;
-    this.minFaceQualityForSnapshot = config.minFaceQualityForSnapshot ?? 0.55;
-    this.minConfidenceForSnapshot = config.minConfidenceForSnapshot ?? 65;
+    this.minFaceQualityForSnapshot = config.minFaceQualityForSnapshot ?? 0.40;
+    this.minConfidenceForSnapshot = config.minConfidenceForSnapshot ?? 40;
   }
 
   public getSessionId(): string {
@@ -172,7 +173,7 @@ export class ClassroomSessionRecorder {
     }
 
     const [x1, y1, x2, y2] = student.bbox;
-    if (x2 - x1 < 28 || y2 - y1 < 28) return false;
+    if (x2 - x1 < 16 || y2 - y1 < 16) return false;
 
     const existing = this.students.get(student.student_id)?.faceSnapshot;
     if (!existing) return true;
@@ -181,6 +182,26 @@ export class ClassroomSessionRecorder {
       return true;
     }
     return false;
+  }
+
+  private checkCropHasVisiblePixels(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
+    try {
+      const data = ctx.getImageData(0, 0, w, h).data;
+      if (!data || data.length === 0) return false;
+      let sumLum = 0;
+      let sumAlpha = 0;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 16) {
+        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        sumLum += lum;
+        sumAlpha += data[i + 3];
+        count += 1;
+      }
+      if (count === 0) return false;
+      return sumAlpha / count > 10 && sumLum / count >= 12;
+    } catch {
+      return true;
+    }
   }
 
   public captureFaceSnapshotIfEligible(
@@ -198,15 +219,15 @@ export class ClassroomSessionRecorder {
       const bw = Math.max(1, rx2 - rx1);
       const bh = Math.max(1, ry2 - ry1);
       // Small tight padding around face only (never full body)
-      const padX = bw * 0.12;
-      const padY = bh * 0.14;
+      const padX = bw * 0.14;
+      const padY = bh * 0.16;
       const sx = Math.max(0, Math.floor(rx1 - padX));
       const sy = Math.max(0, Math.floor(ry1 - padY));
       const ex = Math.min(imgW, Math.ceil(rx2 + padX));
       const ey = Math.min(imgH, Math.ceil(ry2 + padY));
       const sw = ex - sx;
       const sh = ey - sy;
-      if (sw < 24 || sh < 24) return;
+      if (sw < 16 || sh < 16) return;
 
       // Preserve aspect ratio, cap thumbnail dimension at 128px without upscaling
       const maxDim = 128;
@@ -219,12 +240,35 @@ export class ClassroomSessionRecorder {
       }
       this.cropCanvas.width = tw;
       this.cropCanvas.height = th;
-      const ctx = this.cropCanvas.getContext('2d');
+      const ctx = this.cropCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
 
       ctx.clearRect(0, 0, tw, th);
       ctx.drawImage(source as CanvasImageSource, sx, sy, sw, sh, 0, 0, tw, th);
-      const dataUrl = this.cropCanvas.toDataURL('image/jpeg', 0.82);
+
+      // Fallback for GPU-backed HTMLVideoElement sub-rect draw quirks or black warmup frames:
+      // draw full video frame to a scratch 2D canvas, then crop from it.
+      if (!this.checkCropHasVisiblePixels(ctx, tw, th)) {
+        if (!this.fallbackFrameCanvas) {
+          this.fallbackFrameCanvas = document.createElement('canvas');
+        }
+        this.fallbackFrameCanvas.width = imgW;
+        this.fallbackFrameCanvas.height = imgH;
+        const fctx = this.fallbackFrameCanvas.getContext('2d', { willReadFrequently: true });
+        if (fctx) {
+          fctx.clearRect(0, 0, imgW, imgH);
+          fctx.drawImage(source as CanvasImageSource, 0, 0, imgW, imgH);
+          ctx.clearRect(0, 0, tw, th);
+          ctx.drawImage(this.fallbackFrameCanvas, sx, sy, sw, sh, 0, 0, tw, th);
+        }
+      }
+
+      if (!this.checkCropHasVisiblePixels(ctx, tw, th)) {
+        // Still dark/blank warmup frame -> wait for next properly illuminated frame
+        return;
+      }
+
+      const dataUrl = this.cropCanvas.toDataURL('image/jpeg', 0.85);
       if (!dataUrl || !dataUrl.startsWith('data:image/')) return;
 
       const rec = this.students.get(student.student_id);

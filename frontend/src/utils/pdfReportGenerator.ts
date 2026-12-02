@@ -518,7 +518,12 @@ function drawStudentProfileSection(
       }
       const imgX = snapX + (snapSize - drawW) / 2;
       const imgY = snapY + (snapSize - drawH) / 2;
-      doc.addImage(rec.faceSnapshot.dataUrl, 'JPEG', imgX, imgY, drawW, drawH);
+      const imgFormat = rec.faceSnapshot.dataUrl.startsWith('data:image/png')
+        ? 'PNG'
+        : rec.faceSnapshot.dataUrl.startsWith('data:image/webp')
+        ? 'WEBP'
+        : 'JPEG';
+      doc.addImage(rec.faceSnapshot.dataUrl, imgFormat, imgX, imgY, drawW, drawH);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.2);

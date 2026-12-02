@@ -150,7 +150,7 @@ describe('ClassroomSessionRecorder & Monotonic Tracker', () => {
     expect(summary.students[0].timeline[0].engagementPct).toBeNull();
 
     // Verify selective capture eligibility threshold for valid face
-    const lowQualFace = makeStudent({ face_quality: 0.40, confidence_pct: 80 });
+    const lowQualFace = makeStudent({ face_quality: 0.30, confidence_pct: 30 });
     const goodFace = makeStudent({ face_quality: 0.85, confidence_pct: 90 });
     expect(recorder.needsFaceSnapshot(lowQualFace)).toBe(false);
     expect(recorder.needsFaceSnapshot(goodFace)).toBe(true);
