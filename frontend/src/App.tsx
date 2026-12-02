@@ -8,12 +8,13 @@ import { AnalyticsCharts } from './components/AnalyticsCharts';
 import { DebugPanel } from './components/DebugPanel';
 import { StudentDetailModal } from './components/StudentDetailModal';
 import { SingleStudentView } from './components/SingleStudentView';
-import { GeminiInsightsPanel } from './components/GeminiInsightsPanel';
+import { GeminiInsightsPanel, GeminiReportData } from './components/GeminiInsightsPanel';
 import { ToastContainer, ToastMessage } from './components/common/ToastContainer';
 import { BrowserAiDiagnostics, BrowserAiPipeline, drawOverlayBoxes } from './ai/detector';
 import { API_BASE_URL, getApiBaseUrl } from './config';
 import { ClassroomMetrics, StudentAnalytics, TimelinePoint } from './types/analytics';
-import { LayoutGrid, User, RefreshCw, Video, Cpu, Database, Upload } from 'lucide-react';
+import { downloadClassroomPdfReport } from './utils/pdfReportGenerator';
+import { LayoutGrid, User, RefreshCw, Video, Cpu, Database, Upload, FileDown } from 'lucide-react';
 
 const initialMetrics: ClassroomMetrics = {
   eci_score: 0.0,
@@ -53,6 +54,8 @@ export function App() {
   const [viewMode, setViewMode] = useState<'classroom' | 'focused'>('classroom');
   const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
   const [timelineHistory, setTimelineHistory] = useState<TimelinePoint[]>([]);
+  const [geminiReport, setGeminiReport] = useState<GeminiReportData | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [modelDiag, setModelDiag] = useState<BrowserAiDiagnostics>({
     status: 'idle',
@@ -67,6 +70,7 @@ export function App() {
   const lastBackendSyncRef = useRef<number>(0);
   const lastUiUpdateRef = useRef<number>(0);
   const sessionIdRef = useRef<string>(`session-${Date.now()}`);
+  const sessionStartRef = useRef<Date>(new Date());
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -85,6 +89,60 @@ export function App() {
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const handleDownloadPdf = useCallback(() => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const sourceLabel =
+        mediaSourceMode === 'upload'
+          ? `Uploaded Media (${uploadedFileName || 'Custom File'})`
+          : browserCamActive
+          ? `Browser Camera (${cameraFacingMode === 'user' ? 'Front' : 'Back'})`
+          : 'Camera Off / Idle';
+
+      const result = downloadClassroomPdfReport({
+        metrics,
+        timelineHistory,
+        geminiReport,
+        sessionId: sessionIdRef.current,
+        sessionStartedAt: sessionStartRef.current,
+        mediaSourceLabel: sourceLabel,
+      });
+
+      if (result.success) {
+        addToast({
+          type: 'success',
+          title: 'PDF Report Downloaded',
+          message: `Saved ${result.filename} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}).`,
+        });
+      } else {
+        addToast({
+          type: 'error',
+          title: 'PDF Generation Failed',
+          message: result.error || 'Could not export the PDF report.',
+        });
+      }
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'PDF Generation Failed',
+        message: err instanceof Error ? err.message : 'Unexpected error while generating PDF report.',
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [
+    downloadingPdf,
+    mediaSourceMode,
+    uploadedFileName,
+    browserCamActive,
+    cameraFacingMode,
+    metrics,
+    timelineHistory,
+    geminiReport,
+    addToast,
+  ]);
 
   const applyAnalyticsUpdate = useCallback((analytics: ClassroomMetrics) => {
     setMetrics(analytics);
@@ -541,6 +599,17 @@ export function App() {
             <span className="px-2.5 py-1.5 rounded-lg text-xs font-mono flex items-center gap-1.5 bg-zinc-900 text-zinc-300 border border-zinc-800">
               Browser AI (Zero Cloud Video)
             </span>
+
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-zinc-100 hover:bg-white text-zinc-950 border border-zinc-300 shadow-sm cursor-pointer transition-all disabled:opacity-50"
+              title="Download classroom engagement & observation report as PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 text-emerald-700" />
+              <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-400 font-mono">
@@ -655,7 +724,13 @@ export function App() {
               <AnalyticsCharts metrics={metrics} timelineHistory={timelineHistory} />
             </div>
 
-            <GeminiInsightsPanel metrics={metrics} backendOnline={backendOnline} />
+            <GeminiInsightsPanel
+              metrics={metrics}
+              backendOnline={backendOnline}
+              onReportUpdate={setGeminiReport}
+              onDownloadPdf={handleDownloadPdf}
+              downloadingPdf={downloadingPdf}
+            />
           </>
         ) : (
           <div className="space-y-4">

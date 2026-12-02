@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Sparkles,
   MessageSquare,
@@ -9,6 +9,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Compass,
+  FileDown,
 } from 'lucide-react';
 import { API_BASE_URL, getApiBaseUrl } from '../config';
 import { ClassroomMetrics } from '../types/analytics';
@@ -34,9 +35,18 @@ export interface GeminiReportData {
 interface GeminiInsightsPanelProps {
   metrics: ClassroomMetrics;
   backendOnline: boolean;
+  onReportUpdate?: (report: GeminiReportData | null) => void;
+  onDownloadPdf?: () => void;
+  downloadingPdf?: boolean;
 }
 
-export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({ metrics, backendOnline }) => {
+export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({
+  metrics,
+  backendOnline,
+  onReportUpdate,
+  onDownloadPdf,
+  downloadingPdf = false,
+}) => {
   const [report, setReport] = useState<GeminiReportData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [query, setQuery] = useState<string>('');
@@ -90,6 +100,7 @@ export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({ metric
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: GeminiReportData = await res.json();
       setReport(data);
+      onReportUpdate?.(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to retrieve Gemini report.');
     } finally {
@@ -106,7 +117,7 @@ export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({ metric
 
   return (
     <div className="panel-card p-4 rounded-xl border border-zinc-800 flex flex-col space-y-3 bg-zinc-900/40">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-center gap-2">
           <div className="p-1.5 rounded-lg bg-emerald-950/80 border border-emerald-700/60 text-emerald-300">
             <Sparkles className="w-4 h-4" />
@@ -121,8 +132,21 @@ export const GeminiInsightsPanel: React.FC<GeminiInsightsPanelProps> = ({ metric
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onDownloadPdf && (
+            <button
+              type="button"
+              onClick={onDownloadPdf}
+              disabled={downloadingPdf}
+              className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-600 flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+              title="Export classroom observations, analytics charts, and AI summary as PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
+            </button>
+          )}
           <button
+            type="button"
             onClick={() => fetchGeminiReport()}
             disabled={loading || !backendOnline}
             className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500 flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
